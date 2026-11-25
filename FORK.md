@@ -26,6 +26,7 @@ La imagen oficial de esta base arranca `server/dist-runtime/index.mjs`, un paque
 
 | Commit | Qué cambia | Por qué | De dónde sale | Se quita |
 | --- | --- | --- | --- | --- |
+| «Sandbox bridge: let sandboxed agents reach plugin tools» | El puente del sandbox deja pasar `GET /api/plugins/tools` y `POST /api/plugins/tools/execute`, en sus dos transportes (comparten la lista); el resto de `/api/plugins` sigue fuera. Lo documentan `skills/paperclip/references/plugin-tools.md`, enlazado desde la última línea de `api-reference.md`, y el mapa de acceso `maps/agent-access-map/plugins.md` (`plugins/contributions`) | Sin ellas, un agente en sandbox recibe 403 «Route not allowed» antes de llegar al servidor y no puede usar las herramientas de los plugins. El servidor sigue aplicando su política de herramientas, y una llamada necesita una ejecución activa del agente | Nuestro. Sigue faltando en el `master` de Paperclip (comprobado en su código el 2026-11-27) | Cuando Paperclip abra esas rutas al puente |
 
 ## Fe de erratas de la documentación oficial
 
@@ -33,6 +34,7 @@ De `paperclipai/paperclip-docs` en la etiqueta `docs/v2026.1117.0`, la que docum
 
 | Página | Qué dice | En nuestra versión |
 | --- | --- | --- |
+| `docs/reference/api/plugins.md`, «Registry and discovery», `GET /api/plugins/tools` y `POST /api/plugins/tools/execute` | Las rutas, sin decir desde dónde se llaman | También responden desde una ejecución en sandbox, por el puente (`skills/paperclip/references/plugin-tools.md`) |
 
 ## Lo que no es código
 

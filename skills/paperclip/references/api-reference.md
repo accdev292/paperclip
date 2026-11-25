@@ -1713,3 +1713,5 @@ parameter to read a referenced script or instruction file.
 Bridge admission does not grant resource access. The controller rechecks company,
 task and skill visibility, and monitor-management permission. Asset mutations,
 skill-file mutations and recovery-action resolution remain restricted.
+
+For plugin tools from a sandbox, see [Plugin tools from a sandbox](plugin-tools.md).

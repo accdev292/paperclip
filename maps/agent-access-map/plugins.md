@@ -82,13 +82,16 @@ API: `present` — representative operation IDs:
 - `POST /api/plugins/tools/execute`.
 
 Agent access: `partial` — Agent REST plus assigned native/gateway plugin tools and
-scoped plugin APIs.
+scoped plugin APIs, plus the two listed routes through the default queue and HTTP/2
+sandbox callback bridge with the injected run credential. See
+[plugin tools from a sandbox](../../skills/paperclip/references/plugin-tools.md).
 
 Policy: Instance plugin management requires board/admin; declared tools and scoped APIs
 apply their own company/agent policy.
 
 Evidence: `source-only` — [implementation](../../server/src/routes/plugins.ts#L965) at
-the reviewed commit above.
+the reviewed commit above; sandbox admission in the
+[bridge route list](../../packages/adapter-utils/src/sandbox-callback-bridge.ts).
 
 Verification: `not-run` — exercise a listed permitted operation with actual agent
 credentials/run context; inspect its result and applicable persistence/attribution.
@@ -96,7 +99,8 @@ Assert the relevant denied actor, owner, company or mode from Policy. Review the
 remaining operations before qualifying the whole capability.
 
 Gaps: Actual plugin tool use exists; a contributed UI route alone does not prove that
-plugin's API/tool coverage.
+plugin's API/tool coverage. The sandbox bridge admits only tool discovery and
+execution; the rest of `/api/plugins` stays outside it.
 
 ## `lifecycle`
 
