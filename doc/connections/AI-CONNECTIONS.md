@@ -339,6 +339,12 @@ keeps the bounded transient retry and creates no card. A 403 that Anthropic's AP
 answered, and any 401, stay authentication failures: Anthropic rejects an
 invalid, expired or revoked credential with a 401.
 
+Only what the Claude CLI itself prints can ask for a login: the result and its
+errors when the run failed, its stderr, and its stdout lines that are not
+stream-json events. A word such as "Unauthorized" in a tool's output, for
+example an API the agent called answering 401, or in the model's own text, does
+not make the run `claude_auth_required`, and a run that succeeds never is.
+
 Pre-dispatch `configuration_incomplete` failures also show this card when every
 missing binding is a personal `user_secret_ref` for the same compatible AI
 provider. This includes a teammate who has no value for an onboarding
