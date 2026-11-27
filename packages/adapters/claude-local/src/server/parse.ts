@@ -239,12 +239,42 @@ function claudeResultIndicatesAuthFailure(parsed: Record<string, unknown>): bool
   return extractClaudeErrorMessages(parsed).length > 0;
 }
 
+// A 403 that a network edge or a proxy returned before Anthropic's API saw the
+// request, such as Cloudflare's "Attention Required!" block page during an
+// Anthropic incident, or a proxy's bare "Forbidden". The CLI reports every 401
+// and 403 as "Failed to authenticate", but every answer of Anthropic's API
+// carries a request id, which the CLI copies to the synthetic assistant message
+// it writes for the API error. An edge page has none. Anthropic rejects an
+// invalid, expired or revoked credential with a 401, which stays a credential
+// failure.
+function isClaudeEdgeRejection(parsed: Record<string, unknown> | null, stdout: string): boolean {
+  if (!parsed || !asBoolean(parsed.is_error, false)) return false;
+  let status = asNumber(parsed.api_error_status, 0);
+  if (status !== 0 && status !== 403) return false;
+  let requestId = "";
+  for (const line of stdout.split(/\r?\n/)) {
+    if (!line.includes("api_error_status")) continue;
+    const event = parseJson(line.trim());
+    // The last API error of the main conversation is the one that ended the run.
+    if (!event || asString(event.type, "") !== "assistant" || event.parent_tool_use_id) continue;
+    const eventStatus = asNumber(event.api_error_status, 0);
+    if (!eventStatus) continue;
+    status = eventStatus;
+    requestId = asString(event.request_id, "").trim();
+  }
+  return status === 403 && !requestId;
+}
+
 export function detectClaudeLoginRequired(input: {
   parsed: Record<string, unknown> | null;
   stdout: string;
   stderr: string;
 }): { requiresLogin: boolean; loginUrl: string | null } {
   const parsed = input.parsed ?? null;
+  if (isClaudeEdgeRejection(parsed, input.stdout)) {
+    // The run ended on the edge page, whatever its tool output said.
+    return { requiresLogin: false, loginUrl: extractClaudeLoginUrl([input.stdout, input.stderr].join("\n")) };
+  }
   const resultText = asString(parsed?.result, "").trim();
 
   // The legacy login-prompt markers keep their broad scope. They match against
@@ -560,6 +590,7 @@ export function isClaudeTransientUpstreamError(input: {
   if (parsed && (isClaudeMaxTurnsResult(parsed) || isClaudeUnknownSessionError(parsed) || isClaudePoisonedPreviousMessageIdError(parsed) || isClaudeImageProcessingError(parsed))) {
     return false;
   }
+  if (isClaudeEdgeRejection(parsed, input.stdout ?? "")) return true;
   const loginMeta = detectClaudeLoginRequired({
     parsed,
     stdout: input.stdout ?? "",

@@ -330,6 +330,15 @@ repairs the connection. Unsupported providers and failures that could not create
 a card retain their existing recovery path. Tool permission errors and provider quota failures do not
 request model authentication.
 
+A Claude CLI run that a network edge or a proxy rejects with HTTP 403 is not an
+authentication failure either, although the CLI reports it as "Failed to
+authenticate". Every answer of Anthropic's API carries a request id, and an edge
+page, such as Cloudflare's "Attention Required!" during an Anthropic incident,
+has none. `claude_local` records such a run as `claude_transient_upstream`, so it
+keeps the bounded transient retry and creates no card. A 403 that Anthropic's API
+answered, and any 401, stay authentication failures: Anthropic rejects an
+invalid, expired or revoked credential with a 401.
+
 Pre-dispatch `configuration_incomplete` failures also show this card when every
 missing binding is a personal `user_secret_ref` for the same compatible AI
 provider. This includes a teammate who has no value for an onboarding
