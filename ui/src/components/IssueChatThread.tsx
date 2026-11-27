@@ -4844,6 +4844,10 @@ const IssueChatComposer = forwardRef<
   const dragDepthRef = useRef(0);
   const effectiveSuggestedAssigneeValue =
     suggestedAssigneeValue ?? currentAssigneeValue;
+  // A send resets the recipient once its request settles. A reply that reassigned the task can have changed the
+  // proposal by then, and the value captured when the send began would hand the task back on the next reply.
+  const latestSuggestedAssigneeRef = useRef(effectiveSuggestedAssigneeValue);
+  latestSuggestedAssigneeRef.current = effectiveSuggestedAssigneeValue;
   const manualAssigneeRef = useRef(false);
   const assigneeDraftKeyRef = useRef(draftKey);
   const selectAssignee = (value: string) => {
@@ -5213,7 +5217,7 @@ const IssueChatComposer = forwardRef<
         current.filter((item) => !submittedAttachmentKeys.has(item.id)),
       );
       manualAssigneeRef.current = false;
-      setReassignTarget(effectiveSuggestedAssigneeValue);
+      setReassignTarget(latestSuggestedAssigneeRef.current);
       setRunSettings(null);
     } catch (error) {
       if (mountedTaskKey.current !== draftKey) return;

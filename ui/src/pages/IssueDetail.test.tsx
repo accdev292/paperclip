@@ -2635,6 +2635,26 @@ describe("IssueDetail", () => {
     });
   });
 
+  it.each([false, true])("keeps a task an agent handed to the current user with them when they reply (Classic: %s)", async (classic) => {
+    mockInstanceSettingsApi.getExperimental.mockResolvedValue({ enableClassicTaskInterface: classic });
+    mockAuthApi.getSession.mockResolvedValue({ user: { id: "user-1" } });
+    mockIssuesApi.get.mockResolvedValue(createIssue({ status: "in_review", assigneeUserId: "user-1", createdByAgentId: "agent-1" }));
+    const report = createIssueComment({ id: "report", authorType: "agent", authorAgentId: "agent-1", authorUserId: null, body: "Report ready" });
+    mockIssuesApi.listComments.mockResolvedValue([report]);
+    mockActivityApi.forIssue.mockResolvedValue([{
+      id: "created", companyId: "company-1", actorType: "agent", actorId: "agent-1", agentId: "agent-1", runId: null,
+      action: "issue.created", entityType: "issue", entityId: "issue-1", createdAt: new Date("2026-04-21T00:00:00.000Z"),
+      details: { assigneeAgentId: null, assigneeUserId: "user-1", status: "in_review" },
+    }]);
+    await act(async () => renderIssueView());
+    const props = () => mockIssueChatThreadRender.mock.calls.at(-1)![0];
+    await waitForAssertion(() => {
+      expect(container.querySelector(classic ? '[data-testid="issue-chat-thread"]' : '[data-testid="task-chat-thread"]')).not.toBeNull();
+      expect(props().comments).toEqual([expect.objectContaining({ id: report.id })]);
+      expect(props()).toMatchObject({ currentAssigneeValue: "user:user-1", suggestedAssigneeValue: "user:user-1" });
+    });
+  });
+
   it.each(["success", "failure"])("updates and rolls back core-only task edits on %s", async (outcome) => {
     queryClient.setQueryData(["issues", "history-expanded", "PAP-1"], false);
     const issue = createIssue();

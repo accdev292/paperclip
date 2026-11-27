@@ -142,10 +142,10 @@ Case pages are a lightweight read-only view: search or filter the list, open a
 record, read its findings and documents, and follow its current task and handoff
 history. Agents and APIs author the records; the pages have no editing controls.
 
-When a task is assigned to the current human, the message composer defaults to
-the latest agent that assigned it to them. If no assignment is available, it uses
-the latest other commenter, or leaves the recipient empty. A manual recipient
-choice stays selected while task data refreshes.
+When a task is assigned to the current human, the message composer keeps them as
+the recipient, so a reply leaves the task with them, whoever assigned it or
+commented last. Choosing another recipient reassigns the task to it along with
+the message. A manual recipient choice stays selected while task data refreshes.
 
 Task reply and new-task composers submit with Enter by default; Shift+Enter
 adds a new line. Settings → Experimental → **Command/Ctrl+Enter to Submit**

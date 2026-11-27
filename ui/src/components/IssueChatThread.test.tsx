@@ -424,6 +424,37 @@ describe("IssueChatThread", () => {
     expect(selector().value).toBe("agent:first");
     act(() => root.unmount());
   });
+
+  it.each([true, false])("proposes the new recipient after a reply that reassigned the task (applied before the send settles: %s)", async (appliedFirst) => {
+    const root = createRoot(container);
+    let settle!: () => void;
+    const onAdd = vi.fn(() => new Promise<void>((resolve) => { settle = resolve; }));
+    // The page proposes the person a task is assigned to, and its assignee otherwise (no other commenter here).
+    const render = (assignee: string) => act(() => renderIssueThread(root, {
+      onAdd, enableReassign: true, reassignOptions: [{ id: "agent:first", label: "First agent" }, { id: "user:me", label: "Me" }],
+      currentAssigneeValue: assignee, suggestedAssigneeValue: assignee,
+    }));
+    render("user:me");
+    const selector = () => container.querySelector('select[aria-label="Test recipient"]') as HTMLSelectElement;
+    expect(selector().value).toBe("user:me");
+    act(() => {
+      selector().value = "agent:first";
+      selector().dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const editor = container.querySelector('textarea[aria-label="Issue chat editor"]') as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set?.call(editor, "Prepare November too");
+      editor.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const send = Array.from(container.querySelectorAll("button")).find((element) => element.textContent === "Send")!;
+    await act(async () => send.click());
+    expect(onAdd).toHaveBeenCalledWith("Prepare November too", undefined, { assigneeAgentId: "first", assigneeUserId: null }, undefined, expect.any(String));
+    if (appliedFirst) render("agent:first");
+    await act(async () => settle());
+    if (!appliedFirst) render("agent:first");
+    expect(selector().value).toBe("agent:first");
+    act(() => root.unmount());
+  });
   function renderIssueThread(root: ReturnType<typeof createRoot>, props: Partial<ComponentProps<typeof IssueChatThread>> = {}) {
     root.render(
       <MemoryRouter>
