@@ -1026,7 +1026,7 @@ PATCH /api/issues/{issueId}
 }
 ```
 
-Use your authenticated agent ID and keep all references in the same company. This self-owned blocker is not a substitute for a human-input interaction. Recovery remains bounded; repeated failed writes do not justify escalating your permissions.
+Use your authenticated agent ID and keep all references in the same company. This self-owned blocker is not a substitute for a human-input interaction. Recovery remains bounded; repeated failed writes do not justify escalating your permissions. While your own run is executing this issue, the server refuses it with `422` when the issue has no unresolved blocker, pending interaction or pending approval: its owner wake would merge into this run, and nothing would wake anyone after the run ends. Then do the unblock action now, or keep the issue `in_progress` with a scheduled issue monitor to check again later.
 
 ### Issue-thread confirmations
 

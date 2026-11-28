@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   deliverAgentUnblockNotification,
+  isSelfAbsorbedUnblockDescriptor,
   ROUTABLE_BLOCKED_ROLLOUT_AT,
 } from "../services/routable-blocked.js";
 
@@ -72,5 +73,46 @@ describe("routable blocked notifications", () => {
     expect(wakeup.mock.calls[0]?.[1]).toMatchObject({
       idempotencyKey: expect.stringContaining(secondTransition.toISOString()),
     });
+  });
+});
+
+describe("self-absorbed unblock descriptors", () => {
+  const otherAgentId = "00000000-0000-4000-8000-000000000003";
+  const ownRun = { agentId, status: "running" };
+
+  it("detects an agent naming itself while its own run executes the issue", async () => {
+    await expect(isSelfAbsorbedUnblockDescriptor({
+      descriptor: { owner: { agentId }, action: "Wait for the vendor reply" },
+      requestingAgentId: agentId,
+      loadExecutionRun: async () => ownRun,
+    })).resolves.toBe(true);
+  });
+
+  it.each([
+    ["no run holds the issue", null],
+    ["the holding run is only queued", { agentId, status: "queued" }],
+    ["another agent's run holds the issue", { agentId: otherAgentId, status: "running" }],
+  ])("leaves the descriptor routable when %s", async (_label, executionRun) => {
+    await expect(isSelfAbsorbedUnblockDescriptor({
+      descriptor: { owner: { agentId }, action: "Wait for the vendor reply" },
+      requestingAgentId: agentId,
+      loadExecutionRun: async () => executionRun,
+    })).resolves.toBe(false);
+  });
+
+  it.each([
+    ["the board owns the action", "board" as const, agentId],
+    ["a person owns the action", { userId: "user-1" }, agentId],
+    ["the owner is not the requester", { agentId }, otherAgentId],
+    ["the requester is not an agent", { agentId }, null],
+  ])("does not read the execution run when %s", async (_label, owner, requestingAgentId) => {
+    const loadExecutionRun = vi.fn(async () => ownRun);
+
+    await expect(isSelfAbsorbedUnblockDescriptor({
+      descriptor: { owner, action: "Review the finding" },
+      requestingAgentId,
+      loadExecutionRun,
+    })).resolves.toBe(false);
+    expect(loadExecutionRun).not.toHaveBeenCalled();
   });
 });

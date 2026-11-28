@@ -20,6 +20,34 @@ export function isProspectiveBlockedTransition(issue: RoutableBlockedIssue): iss
     Boolean(issue.blockedTransitionAt && issue.blockedTransitionAt >= ROUTABLE_BLOCKED_ROLLOUT_AT);
 }
 
+export const SELF_ABSORBED_UNBLOCK_DESCRIPTOR_ERROR =
+  "An unblockDescriptor naming you cannot be the only waiting path while your run is executing this issue: " +
+  "its notification would merge into this run, and nothing would wake anyone after the run ends. " +
+  "Do the unblock action now, keep the issue in_progress with a scheduled issue monitor to check again later, " +
+  "or wait on a person (a pending interaction) or on another issue (blockedByIssueIds).";
+
+/**
+ * Whether the owner notification below would reach no one. It wakes the owner
+ * agent on this issue; while a run of that same agent holds the issue's
+ * execution and is running, the wake merges into that run
+ * (`decideWakeAdmission`) and no run follows it. Recovery leaves a block made
+ * by the assignee alone (`shouldWakeOnRestoredBlockedDependency`), so the issue
+ * would rest blocked, with no open blocker, until a person reopened it. The
+ * route refuses such a descriptor when it is the only waiting path.
+ */
+export async function isSelfAbsorbedUnblockDescriptor(input: {
+  descriptor: IssueUnblockDescriptor | null | undefined;
+  requestingAgentId: string | null | undefined;
+  /** The run holding the issue's execution, if any. */
+  loadExecutionRun: () => Promise<{ agentId: string; status: string } | null>;
+}): Promise<boolean> {
+  const owner = input.descriptor?.owner;
+  if (!owner || owner === "board" || !("agentId" in owner)) return false;
+  if (!input.requestingAgentId || owner.agentId !== input.requestingAgentId) return false;
+  const executionRun = await input.loadExecutionRun();
+  return executionRun?.status === "running" && executionRun.agentId === owner.agentId;
+}
+
 export async function deliverAgentUnblockNotification(input: {
   issue: RoutableBlockedIssue;
   wakeup: (agentId: string, options: {

@@ -173,6 +173,8 @@ Entering `blocked` requires a routable waiting path. An issue may transition int
 
 When a structured unblock descriptor is the waiting path, Paperclip immediately notifies the named owner: an agent owner gets a wake, a user or board owner gets an inbox notification. Prose-only blocked — free-text that names an owner or action in a comment without any of the paths above — routes to nobody. It is rejected at the API or auto-classified as `needs_attention` with a board notification, never silently accepted as a healthy waiting state.
 
+A descriptor that names the requesting agent while one of its runs is executing the issue routes to nobody too: the owner wake merges into that run, and no run follows it. When it would be the only waiting path (no unresolved blocker, pending interaction or pending approval), the API rejects the agent's move into `blocked` with `422`. The agent does the unblock action in the current run, keeps the issue `in_progress` with a scheduled issue monitor to check again later, or waits on a person or another issue through the other paths. A board or user can still name the agent, and an agent can still name itself on an issue that none of its runs is executing; that wake starts a run.
+
 An agent-owned unblock request can become a passive wait after its exact notification finishes. Idle sleep requires the current owner, action, blocked transition, and same-company wake receipt to match. A coalesced notification also requires its target run to finish cleanup and accounting. The issue and its unblock action stay unchanged; pending work and ready dependencies still prevent sleep.
 
 Ordinary task questions are current input waits only while they still belong to

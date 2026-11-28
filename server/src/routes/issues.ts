@@ -386,7 +386,11 @@ import {
 } from "../services/trust-preset-resolver.js";
 import { externalObjectService } from "../services/external-objects.js";
 import { getExternalChannelBindingSummary } from "../services/chat-channel-binding.js";
-import { deliverAgentUnblockNotification } from "../services/routable-blocked.js";
+import {
+  deliverAgentUnblockNotification,
+  isSelfAbsorbedUnblockDescriptor,
+  SELF_ABSORBED_UNBLOCK_DESCRIPTOR_ERROR,
+} from "../services/routable-blocked.js";
 import {
   assertIssueReviewVerdictActorAllowed,
   isIssueReviewVerdictInteraction,
@@ -15070,6 +15074,33 @@ export function issueRoutes(
             error:
               "Entering blocked requires unresolved blockers, a pending interaction/approval, or unblockDescriptor",
           });
+          return;
+        }
+        const executionRunId = existing.executionRunId;
+        if (
+          !hasUnresolvedBlocker &&
+          !pendingInteraction &&
+          !pendingApproval &&
+          req.actor.type === "agent" &&
+          executionRunId &&
+          (await isSelfAbsorbedUnblockDescriptor({
+            descriptor,
+            requestingAgentId: req.actor.agentId,
+            loadExecutionRun: () =>
+              db
+                .select({ agentId: heartbeatRuns.agentId, status: heartbeatRuns.status })
+                .from(heartbeatRuns)
+                .where(
+                  and(
+                    eq(heartbeatRuns.id, executionRunId),
+                    eq(heartbeatRuns.companyId, existing.companyId),
+                  ),
+                )
+                .limit(1)
+                .then((rows) => rows[0] ?? null),
+          }))
+        ) {
+          res.status(422).json({ error: SELF_ABSORBED_UNBLOCK_DESCRIPTOR_ERROR });
           return;
         }
       }
