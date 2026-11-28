@@ -595,6 +595,8 @@ function CloudConnectorEnrollmentBanner({
   busy: boolean;
   onEnable: () => void;
 }) {
+  // Nothing to enable: the instance turned Paperclip Cloud off.
+  if (status?.disabled) return null;
   if (status?.configured) {
     return (
       <div className="flex flex-wrap items-center gap-3 rounded-lg border border-border bg-card px-4 py-3">

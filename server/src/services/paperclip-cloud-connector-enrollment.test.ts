@@ -10,7 +10,11 @@ import {
   paperclipCloudConnectorIdentityPath,
   startPaperclipCloudConnectorEnrollment,
 } from "./paperclip-cloud-connector-enrollment.js";
-import { paperclipCloudConnectorConfigFromEnv } from "./paperclip-cloud-connector.js";
+import {
+  invalidatePaperclipCloudConnectorCapabilities,
+  paperclipCloudConnectorCapabilitiesFromEnv,
+  paperclipCloudConnectorConfigFromEnv,
+} from "./paperclip-cloud-connector.js";
 import { reconcilePaperclipCloudConnectorEnrollmentStatus } from "./paperclip-cloud-connector-status.js";
 
 describe("Paperclip Cloud self-host enrollment", () => {
@@ -501,5 +505,54 @@ describe("Paperclip Cloud self-host enrollment", () => {
       brokerBaseUrl: "https://my.paperclip.app",
       instanceId: null,
     });
+  });
+
+  it("turns Paperclip Cloud off over an active identity without a single broker request", async () => {
+    const enrollRequest = vi.fn(async (input: string | URL | Request) => String(input).endsWith("/v1/connector/enrollments")
+      ? Response.json({ enrollmentId: "enroll-off", verificationUrl: "https://my.example.test/connections/enroll?id=enroll-off",
+        expiresAt: new Date(Date.now() + 60_000).toISOString() }, { status: 201 })
+      : Response.json({ id: loadPaperclipCloudConnectorIdentity()?.instanceId, environment: "development",
+        origins: ["https://private.example.test"] }));
+    await startPaperclipCloudConnectorEnrollment({ origin: "https://private.example.test", request: enrollRequest as typeof fetch,
+      env: { PAPERCLIP_CLOUD_CONNECTOR_BASE_URL: "https://my.example.test", PAPERCLIP_CLOUD_CONNECTOR_ENVIRONMENT: "development" } });
+    await completePaperclipCloudConnectorEnrollment({ enrollmentId: "enroll-off", approvalCode: "approval-code",
+      state: loadPaperclipCloudConnectorIdentity()!.pending!.returnState, request: enrollRequest as typeof fetch });
+    const identity = loadPaperclipCloudConnectorIdentity();
+    expect(identity?.status).toBe("active");
+    expect(paperclipCloudConnectorConfigFromEnv({})).not.toBeNull();
+
+    const off = { PAPERCLIP_CLOUD_CONNECTOR_DISABLED: "1" };
+    const request = vi.fn();
+    const globalFetch = vi.spyOn(globalThis, "fetch");
+    invalidatePaperclipCloudConnectorCapabilities();
+    try {
+      expect(paperclipCloudConnectorConfigFromEnv(off)).toBeNull();
+      // Neither managed identity values nor legacy keys bring it back.
+      expect(paperclipCloudConnectorConfigFromEnv({ ...off, PAPERCLIP_CLOUD_CONNECTOR_INSTANCE_ID: identity!.instanceId,
+        PAPERCLIP_CLOUD_CONNECTOR_SIGN_PRIVATE_KEY: identity!.signPrivateKey,
+        PAPERCLIP_CLOUD_CONNECTOR_SEAL_PRIVATE_KEY: identity!.sealPrivateKey,
+        PAPERCLIP_CLOUD_CONNECTOR_ENVIRONMENT: "development", PAPERCLIP_ID_CONNECTOR_INSTANCE_ID: "legacy" })).toBeNull();
+      expect(paperclipCloudConnectorEnrollmentStatus(off)).toMatchObject({
+        configured: false, status: "not_configured", disabled: true, instanceId: null, origins: [] });
+      await expect(reconcilePaperclipCloudConnectorEnrollmentStatus(off, request as typeof fetch))
+        .resolves.toMatchObject({ configured: false, disabled: true });
+      await expect(paperclipCloudConnectorCapabilitiesFromEnv(off)).resolves.toEqual([]);
+      await expect(startPaperclipCloudConnectorEnrollment({ origin: "https://private.example.test", env: off,
+        request: request as typeof fetch })).rejects.toThrow(/PAPERCLIP_CLOUD_CONNECTOR_DISABLED/);
+      await expect(completePaperclipCloudConnectorEnrollment({ enrollmentId: "enroll-off", approvalCode: "approval-code",
+        state: "any", env: off, request: request as typeof fetch })).rejects.toThrow(/PAPERCLIP_CLOUD_CONNECTOR_DISABLED/);
+      expect(request).not.toHaveBeenCalled();
+      expect(globalFetch).not.toHaveBeenCalled();
+    } finally {
+      globalFetch.mockRestore();
+      invalidatePaperclipCloudConnectorCapabilities();
+    }
+    expect(loadPaperclipCloudConnectorIdentity()).toEqual(identity);
+
+    // Without the switch the same identity reaches the broker as before.
+    const statusRequest = vi.fn(async () => Response.json({ active: true, status: "active" }));
+    await expect(reconcilePaperclipCloudConnectorEnrollmentStatus({}, statusRequest as typeof fetch))
+      .resolves.toMatchObject({ configured: true, status: "active" });
+    expect(statusRequest).toHaveBeenCalledOnce();
   });
 });

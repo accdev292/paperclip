@@ -78,7 +78,9 @@ import { runtimeCanonicalOrigin } from "../services/cloud-runtime-identity.js";
 import { instanceSettingsService } from "../services/instance-settings.js";
 import {
   completePaperclipCloudConnectorEnrollment,
+  isPaperclipCloudConnectorDisabled,
   loadPaperclipCloudConnectorIdentity,
+  PAPERCLIP_CLOUD_CONNECTOR_DISABLED_MESSAGE,
   startPaperclipCloudConnectorEnrollment,
 } from "../services/paperclip-cloud-connector-enrollment.js";
 import { reconcilePaperclipCloudConnectorEnrollmentStatus } from "../services/paperclip-cloud-connector-status.js";
@@ -1054,8 +1056,16 @@ function connectorEnrollmentPrincipal(req: Request): string {
     res.json(await reconcilePaperclipCloudConnectorEnrollmentStatus());
   });
 
+  // Refused before any work, so a turned-off connector makes no broker request.
+  function assertPaperclipCloudConnectorEnabled() {
+    if (isPaperclipCloudConnectorDisabled()) {
+      throw forbidden(PAPERCLIP_CLOUD_CONNECTOR_DISABLED_MESSAGE, { code: "paperclip_cloud_connector_disabled" });
+    }
+  }
+
   router.post("/tools/oauth/cloud-connector/enrollment", async (req, res) => {
     assertInstanceAdmin(req);
+    assertPaperclipCloudConnectorEnabled();
     const companyId = typeof req.body?.companyId === "string" ? req.body.companyId : "";
     if (!companyId) throw badRequest("Paperclip Cloud enrollment requires a company");
     assertCompanyAccess(req, companyId);
@@ -1091,6 +1101,7 @@ function connectorEnrollmentPrincipal(req: Request): string {
 
   router.get("/tools/oauth/cloud-connector/enrollment-callback", async (req, res) => {
     assertInstanceAdmin(req);
+    assertPaperclipCloudConnectorEnabled();
     const enrollmentId = typeof req.query.enrollment_id === "string" ? req.query.enrollment_id : "";
     const approvalCode = typeof req.query.approval_code === "string" ? req.query.approval_code : "";
     const state = typeof req.query.state === "string" ? req.query.state : "";

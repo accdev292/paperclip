@@ -17,6 +17,20 @@ const IDENTITY_VERSION = 1;
 const ENROLLMENT_FILE = "paperclip-cloud-connector.json";
 const REQUEST_TYPE = "paperclip-cloud-connector-request+jwt";
 
+export const PAPERCLIP_CLOUD_CONNECTOR_DISABLED_ENV = "PAPERCLIP_CLOUD_CONNECTOR_DISABLED";
+export const PAPERCLIP_CLOUD_CONNECTOR_DISABLED_MESSAGE =
+  `Paperclip Cloud is turned off on this instance (${PAPERCLIP_CLOUD_CONNECTOR_DISABLED_ENV}=1)`;
+
+/**
+ * The instance owner turned the Paperclip Cloud connector off: no enrollment,
+ * no broker calls, no managed methods, whatever identity file or
+ * PAPERCLIP_CLOUD_CONNECTOR_* values exist. Same "1" rule as
+ * PAPERCLIP_TELEMETRY_DISABLED.
+ */
+export function isPaperclipCloudConnectorDisabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env[PAPERCLIP_CLOUD_CONNECTOR_DISABLED_ENV] === "1";
+}
+
 export type LocalConnectorEnvironment = "development" | "test" | "staging" | "production";
 
 type PendingEnrollment = {
@@ -53,6 +67,8 @@ export type PaperclipCloudConnectorEnrollmentStatus = {
   origins: string[];
   verificationUrl?: string;
   expiresAt?: string;
+  /** Set when PAPERCLIP_CLOUD_CONNECTOR_DISABLED turns the connector off; status is then "not_configured". */
+  disabled?: true;
 };
 
 export function paperclipCloudConnectorIdentityPath(): string {
@@ -73,6 +89,10 @@ export function loadPaperclipCloudConnectorIdentity(): PaperclipCloudConnectorId
 export function paperclipCloudConnectorEnrollmentStatus(
   env: NodeJS.ProcessEnv = process.env,
 ): PaperclipCloudConnectorEnrollmentStatus {
+  if (isPaperclipCloudConnectorDisabled(env)) {
+    const { brokerBaseUrl, environment } = connectorTarget(env);
+    return { configured: false, status: "not_configured", disabled: true, brokerBaseUrl, instanceId: null, environment, origins: [] };
+  }
   const identity = loadPaperclipCloudConnectorIdentity();
   const managedInstanceId = env.PAPERCLIP_CLOUD_CONNECTOR_INSTANCE_ID?.trim();
   const managedSignPrivateKey = env.PAPERCLIP_CLOUD_CONNECTOR_SIGN_PRIVATE_KEY?.trim();
@@ -153,6 +173,7 @@ async function startPaperclipCloudConnectorEnrollmentUnlocked(input: {
 }): Promise<PaperclipCloudConnectorEnrollmentStatus> {
   const env = input.env ?? process.env;
   const request = input.request ?? fetch;
+  if (isPaperclipCloudConnectorDisabled(env)) throw new Error(PAPERCLIP_CLOUD_CONNECTOR_DISABLED_MESSAGE);
   if (hasManagedConnectorIdentityOverride(env)) {
     throw new Error("Paperclip Cloud self-host enrollment is unavailable with managed identity configuration");
   }
@@ -250,6 +271,7 @@ async function completePaperclipCloudConnectorEnrollmentUnlocked(input: {
   env?: NodeJS.ProcessEnv;
   request?: typeof fetch;
 }): Promise<PaperclipCloudConnectorEnrollmentStatus> {
+  if (isPaperclipCloudConnectorDisabled(input.env ?? process.env)) throw new Error(PAPERCLIP_CLOUD_CONNECTOR_DISABLED_MESSAGE);
   const identity = loadPaperclipCloudConnectorIdentity();
   const pending = identity?.pending;
   if (hasManagedConnectorIdentityOverride(input.env ?? process.env)

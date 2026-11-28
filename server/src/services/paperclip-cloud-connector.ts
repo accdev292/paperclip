@@ -24,6 +24,7 @@ import {
   type GoogleWorkspaceConnectorProfileId,
 } from "@paperclipai/shared";
 import {
+  isPaperclipCloudConnectorDisabled,
   loadPaperclipCloudConnectorIdentity,
   paperclipCloudConnectorEnrollmentStatus,
 } from "./paperclip-cloud-connector-enrollment.js";
@@ -214,6 +215,9 @@ export class PaperclipCloudConnectorError extends Error {
 export function paperclipCloudConnectorConfigFromEnv(
   env: NodeJS.ProcessEnv = process.env,
 ): PaperclipCloudConnectorConfig | null {
+  // Every connector consumer reads its configuration here, so turning the
+  // connector off leaves all of them without one.
+  if (isPaperclipCloudConnectorDisabled(env)) return null;
   const localIdentity = loadPaperclipCloudConnectorIdentity();
   const legacyConfigured = [
     env.PAPERCLIP_ID_CONNECTOR_INSTANCE_ID,

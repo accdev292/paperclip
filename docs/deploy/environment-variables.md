@@ -30,6 +30,7 @@ All environment variables that Paperclip uses for server configuration.
 | `PAPERCLIP_SETTING_DEFAULTS` | (unset) | JSON object replacing the schema default of selected instance settings, for hosting operators. See [Operator setting defaults](#operator-setting-defaults). |
 | `PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS` | (Paperclip's set) | `none` or a comma-separated list of permission keys that replaces the direct grants a new standard agent receives. See [Default agent grants](#default-agent-grants). |
 | `PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS` | (Paperclip's set) | `none` or a comma-separated list of permission keys that replaces the grants Paperclip keeps on a company's single root CEO agent. See [Default agent grants](#default-agent-grants). |
+| `PAPERCLIP_CLOUD_CONNECTOR_DISABLED` | (unset) | `1` turns the Paperclip Cloud connector off, whatever the enrollment file (`secrets/paperclip-cloud-connector.json`) or `PAPERCLIP_CLOUD_CONNECTOR_*` values say: the instance makes no request to the Cloud broker, the enrollment status reports `"disabled": true` with `status: "not_configured"`, `POST /api/tools/oauth/cloud-connector/enrollment` and its callback answer `403`, and the app gallery offers no Paperclip-managed sign-in methods. Unset restores the stored enrollment. Same `1` rule as `PAPERCLIP_TELEMETRY_DISABLED`. |
 
 Daytona connectivity for `paperclip_runner` uses authenticated provider
 WebSocket ingress and follows the instance experimental setting

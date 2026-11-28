@@ -112,6 +112,8 @@ export type CloudConnectorEnrollmentStatus = {
   origins: string[];
   verificationUrl?: string;
   expiresAt?: string;
+  /** The instance turned Paperclip Cloud off (PAPERCLIP_CLOUD_CONNECTOR_DISABLED). */
+  disabled?: true;
 };
 export type CreateGatewayTokenInput = Omit<CreateToolMcpGatewayToken, "expiresAt"> & {
   expiresAt?: string | Date | null;
