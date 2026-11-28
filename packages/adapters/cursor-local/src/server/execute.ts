@@ -22,6 +22,7 @@ import {
   readAdapterExecutionTarget,
   readAdapterExecutionTargetHomeDir,
   resolveAdapterExecutionTargetTimeoutSec,
+  resolveAdapterExecutionTargetCommandEnv,
   resolveAdapterExecutionTargetCommandForLogs,
   runAdapterExecutionTargetProcess,
   runAdapterExecutionTargetShellCommand,
@@ -317,7 +318,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     installCommand: ctx.runtimeCommandSpec?.installCommand,
     detectCommand: ctx.runtimeCommandSpec?.detectCommand,
     cwd,
-    env,
+    env: resolveAdapterExecutionTargetCommandEnv(executionTarget, env),
     timeoutSec,
     graceSec,
     onLog,
@@ -443,7 +444,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     ),
   );
   const billingType = resolveCursorBillingType(effectiveEnv);
-  const runtimeEnv = ensurePathInEnv(effectiveEnv);
+  const runtimeEnv = resolveAdapterExecutionTargetCommandEnv(executionTarget, env);
   await ensureAdapterExecutionTargetCommandResolvable(command, executionTarget, cwd, runtimeEnv, {
     installCommand: SANDBOX_INSTALL_COMMAND,
     timeoutSec,

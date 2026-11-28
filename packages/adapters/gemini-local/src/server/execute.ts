@@ -23,6 +23,7 @@ import {
   readAdapterExecutionTarget,
   readAdapterExecutionTargetHomeDir,
   resolveAdapterExecutionTargetTimeoutSec,
+  resolveAdapterExecutionTargetCommandEnv,
   resolveAdapterExecutionTargetCommandForLogs,
   runAdapterExecutionTargetProcess,
   runAdapterExecutionTargetShellCommand,
@@ -328,8 +329,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   if (authToken) {
     env.PAPERCLIP_API_KEY = authToken;
   }
-  const runtimeEnv = buildGeminiRuntimeEnv(env);
-  const billingType = resolveGeminiBillingType(runtimeEnv);
+  const billingType = resolveGeminiBillingType(buildGeminiRuntimeEnv(env));
+  const runtimeEnv = resolveAdapterExecutionTargetCommandEnv(executionTarget, buildGeminiHeadlessEnv(env));
   const timeoutSec = resolveAdapterExecutionTargetTimeoutSec(
     executionTarget,
     asNumber(config.timeoutSec, 0),

@@ -6,7 +6,6 @@ import type {
 import {
   asString,
   parseObject,
-  ensurePathInEnv,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
   ensureAdapterExecutionTargetCommandResolvable,
@@ -16,6 +15,7 @@ import {
   runAdapterExecutionTargetProcess,
   describeAdapterExecutionTarget,
   resolveAdapterExecutionTargetCwd,
+  resolveAdapterExecutionTargetCommandEnv,
   prepareAdapterExecutionTargetRuntime,
 } from "@paperclipai/adapter-utils/execution-target";
 import fs from "node:fs/promises";
@@ -321,7 +321,7 @@ export async function testEnvironment(
   for (const [key, value] of Object.entries(envConfig)) {
     if (typeof value === "string") env[key] = value;
   }
-  const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
+  const runtimeEnv = resolveAdapterExecutionTargetCommandEnv(target, env);
   const installCheck = await maybeRunSandboxInstallCommand({
     runId,
     target,

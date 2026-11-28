@@ -13,6 +13,7 @@ vi.mock("@paperclipai/adapter-utils/execution-target", () => ({
   prepareAdapterExecutionTargetRuntime: prepareRuntimeMock,
   resolveAdapterExecutionTargetCwd: (_target: unknown, configuredCwd: string, fallbackCwd: string) =>
     configuredCwd || fallbackCwd,
+  resolveAdapterExecutionTargetCommandEnv: (_target: unknown, env: Record<string, string>) => ({ ...process.env, ...env }),
   runAdapterExecutionTargetProcess: runProcessMock,
 }));
 

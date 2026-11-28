@@ -22,6 +22,7 @@ import {
   adapterExecutionTargetEnablesSandboxDuplexBridge,
   readAdapterExecutionTarget,
   resolveAdapterExecutionTargetTimeoutSec,
+  resolveAdapterExecutionTargetCommandEnv,
   resolveAdapterExecutionTargetCommandForLogs,
   runAdapterExecutionTargetProcess,
   runAdapterExecutionTargetShellCommand,
@@ -357,13 +358,20 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
     const skillBinDirs = piSkillEntries
       .filter((entry) => injectedSkillKeys.has(entry.key) && entry.source.length > 0)
       .map((entry) => path.join(entry.source, "bin"));
-    const mergedEnv = ensurePathInEnv({ ...sanitizeInheritedPaperclipEnv(process.env), ...env });
+    const mergedEnv = resolveAdapterExecutionTargetCommandEnv(
+      executionTarget,
+      env,
+      sanitizeInheritedPaperclipEnv(process.env),
+    );
     const pathKey =
       typeof mergedEnv.Path === "string" && mergedEnv.Path.length > 0 && !mergedEnv.PATH
         ? "Path"
         : "PATH";
     const basePath = mergedEnv[pathKey] ?? "";
-    if (skillBinDirs.length > 0) {
+    // The skill directories are paths on this host. A sandbox command keeps the
+    // sandbox's own PATH, which a PATH built here would replace.
+    const executionTargetIsSandbox = executionTarget?.kind === "remote" && executionTarget.transport === "sandbox";
+    if (skillBinDirs.length > 0 && !executionTargetIsSandbox) {
       const existing = basePath.split(path.delimiter).filter(Boolean);
       const additions = skillBinDirs.filter((dir) => !existing.includes(dir));
       if (additions.length > 0) {

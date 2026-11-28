@@ -78,6 +78,7 @@ import {
 import { createSshCommandManagedRuntimeRunner, parseSshRemoteExecutionSpec, runSshCommand, shellQuote } from "./ssh.js";
 import {
   ensureCommandResolvable,
+  ensurePathInEnv,
   resolveCommandForLogs,
   runChildProcess,
   type RunProcessResult,
@@ -561,6 +562,33 @@ export function resolveAdapterExecutionTargetCwd(
     return configuredCwd;
   }
   return adapterExecutionTargetRemoteCwd(target, localFallbackCwd);
+}
+
+/**
+ * The env for the commands an adapter runs on `target` to find, install and
+ * check its CLI before the agent command.
+ *
+ * A local or SSH target resolves them on this host (SSH only needs the local
+ * `ssh`), from the host env with the adapter env on top. A sandbox runs them on
+ * the provider's machine, whose login shell supplies PATH and HOME, so they get
+ * the adapter env alone, as the agent command does. This server's `process.env`
+ * never goes there: it holds the server's secrets, such as
+ * `PAPERCLIP_AGENT_JWT_SECRET`, which signs the run token of any agent. Nor does
+ * the run's `PAPERCLIP_API_KEY`: in a sandbox the agent reaches Paperclip
+ * through the bridge, with the bridge's own token.
+ */
+export function resolveAdapterExecutionTargetCommandEnv(
+  target: AdapterExecutionTarget | null | undefined,
+  env: Record<string, string | undefined>,
+  hostEnv: NodeJS.ProcessEnv = process.env,
+): Record<string, string> {
+  const isSandbox = target?.kind === "remote" && target.transport === "sandbox";
+  const source = isSandbox ? env : ensurePathInEnv({ ...hostEnv, ...env });
+  const commandEnv = Object.fromEntries(
+    Object.entries(source).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+  );
+  if (isSandbox) delete commandEnv.PAPERCLIP_API_KEY;
+  return commandEnv;
 }
 
 export function adapterExecutionTargetUsesPaperclipBridge(

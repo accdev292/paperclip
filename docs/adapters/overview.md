@@ -53,6 +53,22 @@ Worked examples:
   `credentials.json` from the sandbox image's own `$HOME/.claude`. The
   snapshot's Claude login is the credential source for the run.
 
+### The env a sandbox receives
+
+Before the agent command starts, a local CLI adapter checks that its CLI is
+on the sandbox's `PATH` (`command -v`) and installs it if it is missing. Those
+commands, like the agent command, get the agent's env: the adapter config's
+`env`, merged over the environment's variables, and the run's `PAPERCLIP_*`
+values. The sandbox's login shell supplies `PATH` and `HOME`. The run's
+`PAPERCLIP_API_KEY` stays on the Paperclip host, because an agent in a sandbox
+reaches Paperclip through the bridge with the bridge's own token. Nothing from
+the Paperclip server's own process environment, such as
+`PAPERCLIP_AGENT_JWT_SECRET`, reaches the sandbox or its provider. The
+Environment Test makes the same checks with the same env.
+
+Local and SSH targets resolve the CLI on the Paperclip host, with the host's
+environment.
+
 ### OpenCode sandbox memory pressure
 
 On managed Linux sandboxes, the Legacy OpenCode adapter adds a local plugin through

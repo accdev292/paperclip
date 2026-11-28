@@ -68,3 +68,28 @@ above) so the opt-in shows up in code review.
 
 For the architecture-level write-up of cross-run persistence, see
 [`docs/guides/board-operator/execution-workspaces-and-runtime-services.md`](../../docs/guides/board-operator/execution-workspaces-and-runtime-services.md#cross-run-persistence-no-remote-git-contract).
+
+## Sandbox commands never carry the server's environment
+
+A command an adapter sends to a sandbox runs on the provider's machine, and
+the provider receives its env with it (the E2B provider writes it into the
+command line). The server's `process.env` holds the server's secrets:
+`PAPERCLIP_AGENT_JWT_SECRET` signs the run token of any agent.
+
+How to apply:
+
+- Build the env of the commands that find, install and check the CLI with
+  [`resolveAdapterExecutionTargetCommandEnv(target, env)`](../adapter-utils/src/execution-target.ts),
+  never with `{ ...process.env, ...env }`. For a sandbox it returns the
+  adapter env alone, without the run's `PAPERCLIP_API_KEY`, and the sandbox's
+  login shell supplies `PATH` and `HOME`. For a local or SSH target it keeps
+  the host env under the adapter env, which resolving the command on this host
+  needs.
+- The agent command itself gets the adapter env
+  (`runAdapterExecutionTargetProcess`), and in a sandbox the bridge's token
+  instead of the run's. Host-side decisions, such as billing, may still read
+  the host env: they never leave the host.
+
+The invariant is pinned by the `resolveAdapterExecutionTargetCommandEnv` cases
+in [`packages/adapter-utils/src/execution-target.test.ts`](../adapter-utils/src/execution-target.test.ts)
+and by [`claude-local/src/server/execute.sandbox-env.test.ts`](claude-local/src/server/execute.sandbox-env.test.ts).

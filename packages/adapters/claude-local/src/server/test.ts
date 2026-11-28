@@ -9,7 +9,6 @@ import {
   asNumber,
   asStringArray,
   parseObject,
-  ensurePathInEnv,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
   ensureAdapterExecutionTargetCommandResolvable,
@@ -17,6 +16,7 @@ import {
   isAdapterExecutionTargetUnavailableError,
   runAdapterExecutionTargetProcess,
   resolveAdapterExecutionTargetCwd,
+  resolveAdapterExecutionTargetCommandEnv,
   resolveAdapterExecutionTargetCommandForLogs,
 } from "@paperclipai/adapter-utils/execution-target";
 import {
@@ -150,7 +150,7 @@ export async function testEnvironment(
       helloProbeTimeoutSec: asNumber(config.helloProbeTimeoutSec, targetIsSandbox ? 90 : 45),
     })),
   );
-  const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
+  const runtimeEnv = resolveAdapterExecutionTargetCommandEnv(target, env);
   let localRuntimeCommand: string | null = null;
   try {
     await ensureAdapterExecutionTargetCommandResolvable(command, target, cwd, runtimeEnv);

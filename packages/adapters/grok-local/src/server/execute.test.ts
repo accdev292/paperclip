@@ -65,6 +65,7 @@ vi.mock("@paperclipai/adapter-utils/execution-target", () => ({
     (mocks.prepareRuntimeMock as (...args: unknown[]) => unknown)(...args),
   readAdapterExecutionTarget: (input: { executionTarget?: unknown }) => input.executionTarget ??
     (mocks.state.isRemote ? { kind: "remote", transport: "ssh" } : { kind: "local" }),
+  resolveAdapterExecutionTargetCommandEnv: (_target: unknown, env: Record<string, string>) => ({ ...process.env, ...env }),
   resolveAdapterExecutionTargetCommandForLogs: (...args: unknown[]) =>
     (mocks.resolveCommandForLogsMock as (...args: unknown[]) => unknown)(...args),
   resolveAdapterExecutionTargetTimeoutSec: (_target: unknown, timeoutSec: number) => timeoutSec,

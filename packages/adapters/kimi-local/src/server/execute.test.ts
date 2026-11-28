@@ -28,6 +28,7 @@ vi.mock("@paperclipai/adapter-utils/execution-target", () => ({
   prepareAdapterExecutionTargetRuntime: prepareRuntimeMock,
   readAdapterExecutionTarget: ({ executionTarget }: { executionTarget?: unknown }) => executionTarget ?? { kind: "local" },
   readAdapterExecutionTargetHomeDir: async () => null,
+  resolveAdapterExecutionTargetCommandEnv: (_target: unknown, env: Record<string, string>) => ({ ...process.env, ...env }),
   resolveAdapterExecutionTargetCommandForLogs: resolveCommandForLogsMock,
   resolveAdapterExecutionTargetTimeoutSec: (_target: unknown, timeoutSec: number) => timeoutSec,
   runAdapterExecutionTargetProcess: runProcessMock,

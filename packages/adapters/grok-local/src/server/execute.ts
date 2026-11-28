@@ -16,6 +16,7 @@ import {
   overrideAdapterExecutionTargetRemoteCwd,
   prepareAdapterExecutionTargetRuntime,
   readAdapterExecutionTarget,
+  resolveAdapterExecutionTargetCommandEnv,
   resolveAdapterExecutionTargetCommandForLogs,
   resolveAdapterExecutionTargetTimeoutSec,
   runAdapterExecutionTargetProcess,
@@ -29,7 +30,6 @@ import {
   buildPaperclipEnv,
   buildRuntimeToolsEnv,
   ensureAbsoluteDirectory,
-  ensurePathInEnv,
   joinPromptSections,
   materializePaperclipSkillCopy,
   parseObject,
@@ -398,7 +398,7 @@ async function executeTurn(ctx: AdapterExecutionContext): Promise<AdapterExecuti
       installCommand: ctx.runtimeCommandSpec?.installCommand,
       detectCommand: ctx.runtimeCommandSpec?.detectCommand,
       cwd,
-      env,
+      env: resolveAdapterExecutionTargetCommandEnv(executionTarget, env),
       timeoutSec,
       graceSec,
       onLog,
@@ -484,7 +484,7 @@ async function executeTurn(ctx: AdapterExecutionContext): Promise<AdapterExecuti
         (entry): entry is [string, string] => typeof entry[1] === "string",
       ),
     );
-    const runtimeEnv = ensurePathInEnv(effectiveEnv);
+    const runtimeEnv = resolveAdapterExecutionTargetCommandEnv(executionTarget, env);
     await ensureAdapterExecutionTargetCommandResolvable(command, executionTarget, cwd, runtimeEnv, {
       installCommand: ctx.runtimeCommandSpec?.installCommand ?? null,
       timeoutSec,

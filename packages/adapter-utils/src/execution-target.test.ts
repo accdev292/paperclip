@@ -11,9 +11,11 @@ import {
   ensureAdapterExecutionTargetDirectory,
   ensureAdapterExecutionTargetCommandResolvable,
   isAdapterExecutionTargetUnavailableError,
+  resolveAdapterExecutionTargetCommandEnv,
   resolveAdapterExecutionTargetCwd,
   runAdapterExecutionTargetProcess,
   runAdapterExecutionTargetShellCommand,
+  type AdapterSandboxExecutionTarget,
   type AdapterSshExecutionTarget,
 } from "./execution-target.js";
 
@@ -410,6 +412,45 @@ describe("resolveAdapterExecutionTargetCwd", () => {
     expect(resolveAdapterExecutionTargetCwd(null, "", "/Users/host/repo/server")).toBe(
       "/Users/host/repo/server",
     );
+  });
+});
+
+describe("resolveAdapterExecutionTargetCommandEnv", () => {
+  afterEach(() => vi.unstubAllEnvs());
+  const sandboxTarget: AdapterSandboxExecutionTarget = {
+    kind: "remote",
+    transport: "sandbox",
+    remoteCwd: "/home/user/workspace",
+    runner: {
+      execute: async () => ({ exitCode: 0, signal: null, timedOut: false, stdout: "", stderr: "", pid: null, startedAt: "" }),
+    },
+  };
+  const hostEnv = { PATH: "/host/bin", HOME: "/host/home", PAPERCLIP_AGENT_JWT_SECRET: "server-secret", SHARED: "host" };
+  const adapterEnv = { SHARED: "agent", AGENT_SETTING: "on", PAPERCLIP_RUN_ID: "run-1", PAPERCLIP_API_KEY: "run-token" };
+
+  it("gives a sandbox the adapter env alone, without the run's API key", () => {
+    expect(resolveAdapterExecutionTargetCommandEnv(sandboxTarget, adapterEnv, hostEnv)).toEqual({
+      SHARED: "agent",
+      AGENT_SETTING: "on",
+      PAPERCLIP_RUN_ID: "run-1",
+    });
+    // No PATH is made up for a sandbox: its login shell supplies one.
+    expect(resolveAdapterExecutionTargetCommandEnv(sandboxTarget, { AGENT_SETTING: "on" }, {})).toEqual({
+      AGENT_SETTING: "on",
+    });
+  });
+
+  it("never reads this server's process env for a sandbox", () => {
+    vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "server-secret");
+    const env = resolveAdapterExecutionTargetCommandEnv(sandboxTarget, { AGENT_SETTING: "on" });
+    expect(env).toEqual({ AGENT_SETTING: "on" });
+  });
+
+  it("keeps the host env under the adapter env for local and SSH targets", () => {
+    for (const target of [null, sshExecutionTarget()]) {
+      expect(resolveAdapterExecutionTargetCommandEnv(target, adapterEnv, hostEnv)).toEqual({ ...hostEnv, ...adapterEnv });
+    }
+    expect(resolveAdapterExecutionTargetCommandEnv(null, { AGENT_SETTING: "on" }, {}).PATH).toBeTruthy();
   });
 });
 

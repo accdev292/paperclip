@@ -7,7 +7,6 @@ import {
   asNumber,
   asString,
   asStringArray,
-  ensurePathInEnv,
   parseObject,
 } from "@paperclipai/adapter-utils/server-utils";
 import {
@@ -17,6 +16,7 @@ import {
   ensureAdapterExecutionTargetDirectory,
   isAdapterExecutionTargetUnavailableError,
   resolveAdapterExecutionTargetCwd,
+  resolveAdapterExecutionTargetCommandEnv,
   runAdapterExecutionTargetProcess,
 } from "@paperclipai/adapter-utils/execution-target";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -194,7 +194,7 @@ export async function testEnvironment(
         });
       }
     }
-  const runtimeEnv = ensurePathInEnv({ ...process.env, ...env });
+  const runtimeEnv = resolveAdapterExecutionTargetCommandEnv(target, env);
 
   try {
     await ensureAdapterExecutionTargetCommandResolvable(command, target, cwd, runtimeEnv);

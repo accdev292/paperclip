@@ -222,3 +222,23 @@ describe("claude CLI model compatibility check", () => {
     expect(versionCall[3]).toEqual(["--version"]);
   });
 });
+
+describe("claude remote command check env", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("checks the command in a sandbox with the adapter env alone, and over SSH with the host env", async () => {
+    vi.stubEnv("PAPERCLIP_AGENT_JWT_SECRET", "server-jwt-secret");
+    probeResult.value = { exitCode: 0, stdout: "", stderr: "" };
+    const config = { model: "claude-opus-5", engine: "cli", command: "claude", env: { AGENT_SETTING: "on" } };
+
+    await testEnvironment({ companyId: "company-1", adapterType: "claude_local", config, executionTarget: sandboxTarget, environmentName: "Daytona" });
+    await testEnvironment({ companyId: "company-1", adapterType: "claude_local", config, executionTarget: sshTarget, environmentName: "Remote host" });
+
+    const [sandboxEnv, sshEnv] = ensureAdapterExecutionTargetCommandResolvable.mock.calls.map(
+      (call) => (call as unknown as [string, AdapterExecutionTarget, string, Record<string, string>])[3],
+    );
+    expect(sandboxEnv).toMatchObject({ AGENT_SETTING: "on" });
+    expect(Object.values(sandboxEnv)).not.toContain("server-jwt-secret");
+    expect(sshEnv).toMatchObject({ AGENT_SETTING: "on", PAPERCLIP_AGENT_JWT_SECRET: "server-jwt-secret" });
+  });
+});
