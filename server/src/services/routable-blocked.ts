@@ -48,15 +48,29 @@ export async function isSelfAbsorbedUnblockDescriptor(input: {
   return executionRun?.status === "running" && executionRun.agentId === owner.agentId;
 }
 
+/**
+ * Set on the owner wake when the owner agent made the request itself. A turn of
+ * that owner already running on the issue absorbs such a wake; any other owner
+ * wake waits for that turn and runs after it (`shouldQueueFollowupForRunningIssueWake`).
+ */
+export const UNBLOCK_REQUESTED_BY_OWNER_CONTEXT_KEY = "unblockRequestedByOwner";
+
 export async function deliverAgentUnblockNotification(input: {
   issue: RoutableBlockedIssue;
+  /** The agent making the request, or null for a person or the board. */
+  requestingAgentId?: string | null;
   wakeup: (agentId: string, options: {
     source: "automation";
     triggerDetail: "system";
     reason: "issue_unblock_requested";
     idempotencyKey: string;
     payload: { issueId: string; action: string };
-    contextSnapshot: { wakeReason: "issue_unblock_requested"; issueId: string; taskId: string };
+    contextSnapshot: {
+      wakeReason: "issue_unblock_requested";
+      issueId: string;
+      taskId: string;
+      [UNBLOCK_REQUESTED_BY_OWNER_CONTEXT_KEY]?: true;
+    };
   }) => Promise<unknown>;
   markNotified: (notifiedAt: Date) => Promise<unknown>;
   now?: () => Date;
@@ -75,7 +89,14 @@ export async function deliverAgentUnblockNotification(input: {
     reason: "issue_unblock_requested",
     idempotencyKey: `issue-unblock:${issue.id}:${issue.blockedTransitionAt.toISOString()}`,
     payload: { issueId: issue.id, action: issue.unblockDescriptor.action },
-    contextSnapshot: { wakeReason: "issue_unblock_requested", issueId: issue.id, taskId: issue.id },
+    contextSnapshot: {
+      wakeReason: "issue_unblock_requested",
+      issueId: issue.id,
+      taskId: issue.id,
+      ...(input.requestingAgentId && input.requestingAgentId === owner.agentId
+        ? { [UNBLOCK_REQUESTED_BY_OWNER_CONTEXT_KEY]: true as const }
+        : {}),
+    },
   });
   await input.markNotified((input.now ?? (() => new Date()))());
   return true;

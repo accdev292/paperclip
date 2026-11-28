@@ -13,6 +13,17 @@ describe("shouldQueueFollowupForRunningIssueWake", () => {
     })).toBe(true);
   });
 
+  it("runs an unblock owner wake after the owner's running turn unless the owner asked for it", () => {
+    expect(shouldQueueFollowupForRunningIssueWake({
+      contextSnapshot: { wakeReason: "issue_unblock_requested" },
+      wakeCommentId: null,
+    })).toBe(true);
+    expect(shouldQueueFollowupForRunningIssueWake({
+      contextSnapshot: { wakeReason: "issue_unblock_requested", unblockRequestedByOwner: true },
+      wakeCommentId: null,
+    })).toBe(false);
+  });
+
   it("still coalesces a generic issue wake without new input", () => {
     expect(shouldQueueFollowupForRunningIssueWake({
       contextSnapshot: { wakeReason: "issue_commented" },

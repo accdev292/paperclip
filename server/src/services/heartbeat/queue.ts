@@ -194,6 +194,7 @@ import { executeIssuePostCommitActions, type IssuePostCommitAction, type issueSe
 import type { issueTreeControlService } from "../issue-tree-control.js";
 import type { budgetService } from "../budgets.js";
 import { isBoardOwnedBudgetBlock } from "../budget-block-ownership.js";
+import { UNBLOCK_REQUESTED_BY_OWNER_CONTEXT_KEY } from "../routable-blocked.js";
 import type { instanceSettingsService } from "../instance-settings.js";
 import type { createRunDispatch } from "../../modules/run-dispatch/index.js";
 import { hasRetainedExternalChatRetry, type PostCommitEffect as WakeQueuePostCommitEffect, type createWakeQueue } from "../../modules/wake-queue/index.js";
@@ -347,6 +348,15 @@ export function shouldQueueFollowupForRunningIssueWake(input: {
     return true;
   }
   const wakeReason = readNonEmptyString(input.contextSnapshot?.wakeReason);
+  // An unblock owner's wake is new input for its turn already running on the
+  // issue: a person or the board blocked the issue under it. Merged into that
+  // turn it would be lost, and nothing would run the blocked issue again.
+  // Only the wake of a request the owner made itself merges: it tells the turn
+  // nothing new, and running it again would let the agent re-block and wake
+  // itself in a loop.
+  if (wakeReason === "issue_unblock_requested") {
+    return input.contextSnapshot?.[UNBLOCK_REQUESTED_BY_OWNER_CONTEXT_KEY] !== true;
+  }
   if (wakeReason === "issue_children_completed" && (
     input.contextSnapshot?.onboardingCompletion === true ||
     (input.contextSnapshot?.statusDecisionSource === "native_status_decision" &&

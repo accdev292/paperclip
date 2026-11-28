@@ -39,6 +39,17 @@ describe("routable blocked notifications", () => {
     expect(markNotified).toHaveBeenCalledWith(now);
   });
 
+  it("marks the wake when the owner agent made the request itself", async () => {
+    const wakeup = vi.fn(async (_agentId: string, _options: unknown) => undefined);
+    const markNotified = vi.fn(async () => undefined);
+
+    await deliverAgentUnblockNotification({ issue: blockedIssue(), requestingAgentId: agentId, wakeup, markNotified });
+    await deliverAgentUnblockNotification({ issue: blockedIssue(), requestingAgentId: null, wakeup, markNotified });
+
+    expect(wakeup.mock.calls[0]?.[1]).toMatchObject({ contextSnapshot: { unblockRequestedByOwner: true } });
+    expect(wakeup.mock.calls[1]?.[1]).not.toHaveProperty("contextSnapshot.unblockRequestedByOwner");
+  });
+
   it("leaves pre-existing blocked issues untouched", async () => {
     const wakeup = vi.fn(async () => undefined);
     const markNotified = vi.fn(async () => undefined);
