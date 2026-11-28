@@ -1,5 +1,5 @@
 import path from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   CommandExitError,
   Sandbox,
@@ -52,9 +52,45 @@ function resolveApiKey(config: E2bDriverConfig): string {
   }
   const envApiKey = process.env.E2B_API_KEY?.trim() ?? "";
   if (!envApiKey) {
-    throw new Error("E2B sandbox environments require an API key in config or E2B_API_KEY.");
+    // The host passes its E2B_API_KEY to the worker only for the npm package
+    // @paperclipai/plugin-e2b from a trusted origin (server/src/services/plugin-loader.ts,
+    // buildPluginWorkerEnv): a build installed from another local folder never gets it.
+    throw new Error(
+      "This E2B environment has no API key: set one on the environment (Instance Settings -> Environments). " +
+        "The host's E2B_API_KEY reaches the plugin worker only for @paperclipai/plugin-e2b installed from npm or " +
+        "a bundled plugin folder, never for a build installed from another local path.",
+    );
   }
   return envApiKey;
+}
+
+// A short, non-reversible tag of the API key that created a sandbox, kept in the
+// lease metadata. E2B answers "not found" for a sandbox of another account too,
+// so that answer proves the sandbox is gone only when it comes from the same key.
+function apiKeyFingerprint(apiKey: string): string {
+  return createHash("sha256").update(apiKey, "utf8").digest("hex").slice(0, 16);
+}
+
+// Whether E2B's "not found" for this lease, asked with `apiKey`, proves that its
+// sandbox no longer exists. A lease recorded by an older connector carries no
+// fingerprint: then only the environment's own key counts, never the host-level
+// fallback, which may belong to another account.
+function notFoundProvesAbsence(
+  config: E2bDriverConfig,
+  apiKey: string,
+  leaseMetadata: Record<string, unknown> | undefined,
+): boolean {
+  const recorded = leaseMetadata?.apiKeyFingerprint;
+  if (typeof recorded === "string" && recorded.length > 0) return recorded === apiKeyFingerprint(apiKey);
+  return config.apiKey !== null;
+}
+
+function unprovenAbsenceError(providerLeaseId: string): Error {
+  return new Error(
+    `E2B has no sandbox ${providerLeaseId} for the current API key, but that key is not the one that created it, ` +
+      "so its absence is not proof that it stopped. Put the environment's original E2B key back and the cleanup " +
+      "retry will settle it.",
+  );
 }
 
 async function createSandbox(config: E2bDriverConfig): Promise<Sandbox> {
@@ -128,6 +164,7 @@ function leaseMetadata(input: {
 }) {
   return {
     provider: "e2b",
+    apiKeyFingerprint: apiKeyFingerprint(resolveApiKey(input.config)),
     shellCommand: "bash",
     template: input.config.template,
     timeoutMs: input.config.timeoutMs,
@@ -192,10 +229,13 @@ function buildLoginShellScript(input: {
 async function destroySandbox(
   config: E2bDriverConfig,
   providerLeaseId: string,
+  leaseMetadata: Record<string, unknown> | undefined,
 ): Promise<PluginEnvironmentTerminationReceipt> {
-  // `true`: E2B killed it. `false`: E2B has no such sandbox. Both mean that
-  // nothing can run there any more.
-  await Sandbox.kill(providerLeaseId, { apiKey: resolveApiKey(config) });
+  const apiKey = resolveApiKey(config);
+  // `true`: E2B killed it. `false`: E2B has no such sandbox for this key.
+  if (!(await Sandbox.kill(providerLeaseId, { apiKey })) && !notFoundProvesAbsence(config, apiKey, leaseMetadata)) {
+    throw unprovenAbsenceError(providerLeaseId);
+  }
   return { providerLeaseId, state: "destroyed" };
 }
 
@@ -207,10 +247,19 @@ async function stopSandbox(
   config: E2bDriverConfig,
   providerLeaseId: string,
 ): Promise<PluginEnvironmentTerminationReceipt> {
-  // `false` means already paused. This connector only pauses in filesystem
-  // mode; a sandbox paused with memory by an older connector is not told apart.
-  await Sandbox.pause(providerLeaseId, { apiKey: resolveApiKey(config), mode: "filesystem" });
-  return { providerLeaseId, state: "stopped" };
+  const apiKey = resolveApiKey(config);
+  if (await Sandbox.pause(providerLeaseId, { apiKey, mode: "filesystem" })) {
+    return { providerLeaseId, state: "stopped" };
+  }
+  // The SDK returns `false` for any 409, and E2B's 409 is a generic Conflict,
+  // not only "already paused": only a sandbox E2B reports paused is stopped.
+  // This connector only pauses in filesystem mode; a sandbox paused with memory
+  // by an older connector is not told apart.
+  const info = await Sandbox.getInfo(providerLeaseId, { apiKey });
+  if (info.sandboxId === providerLeaseId && info.state === "paused") {
+    return { providerLeaseId, state: "stopped" };
+  }
+  throw new Error(`E2B refused to pause sandbox ${providerLeaseId} (409 Conflict) and reports it ${info.state}.`);
 }
 
 async function stopLease(
@@ -344,19 +393,22 @@ const plugin = definePlugin({
     if (!params.providerLeaseId) return;
     if (params.resourceDisposition === "stop_and_retain") return await stopLease(params);
     const config = parseDriverConfig(params.config);
-    if (!config.reuseLease) return await destroySandbox(config, params.providerLeaseId);
+    if (!config.reuseLease) return await destroySandbox(config, params.providerLeaseId, params.leaseMetadata);
 
     try {
       return await stopSandbox(config, params.providerLeaseId);
     } catch (error) {
       if (error instanceof SandboxNotFoundError) {
+        if (!notFoundProvesAbsence(config, resolveApiKey(config), params.leaseMetadata)) {
+          throw unprovenAbsenceError(params.providerLeaseId);
+        }
         return { providerLeaseId: params.providerLeaseId, state: "destroyed" };
       }
       console.warn(
         `Failed to pause E2B sandbox during lease release: ${formatErrorMessage(error)}. Attempting kill instead.`,
       );
       // A failed kill throws, so the host keeps the lease for its cleanup retry.
-      return await destroySandbox(config, params.providerLeaseId);
+      return await destroySandbox(config, params.providerLeaseId, params.leaseMetadata);
     }
   },
 
@@ -366,7 +418,7 @@ const plugin = definePlugin({
     params: PluginEnvironmentDestroyLeaseParams,
   ): Promise<PluginEnvironmentTerminationReceipt | void> {
     if (!params.providerLeaseId) return;
-    return await destroySandbox(parseDriverConfig(params.config), params.providerLeaseId);
+    return await destroySandbox(parseDriverConfig(params.config), params.providerLeaseId, params.leaseMetadata);
   },
 
   async onEnvironmentInspectLease(
@@ -375,18 +427,20 @@ const plugin = definePlugin({
     const unknown = { providerLeaseId: params.providerLeaseId, state: "unknown" as const };
     // This connector creates no sandbox under a creation-operation identity.
     if (params.creationOperation !== undefined) return unknown;
-    // E2B answers "not found" for a sandbox of another account. A host-level
-    // E2B_API_KEY fallback may have changed accounts since this allocation, so
-    // only the environment's own key can observe it.
-    if (typeof params.config.apiKey !== "string" || !params.config.apiKey.trim()) return unknown;
     const config = parseDriverConfig(params.config);
+    // E2B answers "not found" for a sandbox of another account, so without a
+    // key that provably created it there is nothing to observe.
+    const recorded = params.leaseMetadata?.apiKeyFingerprint;
+    if (config.apiKey === null && (typeof recorded !== "string" || recorded.length === 0)) return unknown;
+    const apiKey = resolveApiKey(config);
     try {
       // getInfo only reads state; connect would resume a paused sandbox.
-      const info = await Sandbox.getInfo(params.providerLeaseId, { apiKey: resolveApiKey(config) });
+      const info = await Sandbox.getInfo(params.providerLeaseId, { apiKey });
       if (info.sandboxId !== params.providerLeaseId) return unknown;
       return { providerLeaseId: params.providerLeaseId, state: info.state === "paused" ? "stopped" : "active" };
     } catch (error) {
       if (error instanceof SandboxNotFoundError) {
+        if (!notFoundProvesAbsence(config, apiKey, params.leaseMetadata)) return unknown;
         return { providerLeaseId: params.providerLeaseId, state: "destroyed" };
       }
       // Authentication, rate-limit and network failures are not absence.

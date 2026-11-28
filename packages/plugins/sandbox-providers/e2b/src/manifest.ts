@@ -35,7 +35,7 @@ const manifest: PaperclipPluginManifestV1 = {
             type: "string",
             format: "secret-ref",
             description:
-              "Environment-specific E2B API key. Paste a key or an existing Paperclip secret reference; saved environments store pasted values as company secrets. Falls back to E2B_API_KEY if omitted.",
+              "Environment-specific E2B API key. Paste a key or an existing Paperclip secret reference; saved environments store pasted values as company secrets. If omitted, falls back to the host's E2B_API_KEY, which the host passes only to @paperclipai/plugin-e2b installed from npm or a bundled plugin folder.",
           },
           timeoutMs: {
             type: "number",

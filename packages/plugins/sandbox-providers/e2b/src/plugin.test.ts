@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockCreate = vi.hoisted(() => vi.fn());
@@ -657,7 +658,112 @@ describe("E2B sandbox provider plugin", () => {
 
     it("returns a stopped receipt for a reusable lease that is already paused", async () => {
       mockPause.mockResolvedValueOnce(false);
+      mockGetInfo.mockResolvedValueOnce({ sandboxId: "sandbox-1", state: "paused" });
       await expect(plugin.definition.onEnvironmentReleaseLease?.(leaseParams({ reuseLease: true }))).resolves.toEqual(stopped);
+      expect(mockGetInfo).toHaveBeenCalledWith("sandbox-1", { apiKey: "resolved-key" });
+      expect(mockKill).not.toHaveBeenCalled();
+    });
+
+    // The SDK maps every 409 of the pause call to `false`, and E2B's 409 is a
+    // generic Conflict: a sandbox that is still running is no stop.
+    it("does not take a pause conflict for a stop while E2B reports the sandbox running", async () => {
+      const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+      mockPause.mockResolvedValue(false);
+      mockGetInfo.mockResolvedValue({ sandboxId: "sandbox-1", state: "running" });
+      await expect(plugin.definition.onEnvironmentStopLease?.(leaseParams())).rejects.toThrow("refused to pause");
+      await expect(plugin.definition.onEnvironmentReleaseLease?.(
+        leaseParams({}, { resourceDisposition: "stop_and_retain" }),
+      )).rejects.toThrow("refused to pause");
+      expect(mockKill).not.toHaveBeenCalled();
+
+      // A reusable release still ends the run: it falls back to a kill.
+      mockKill.mockResolvedValueOnce(true);
+      await expect(plugin.definition.onEnvironmentReleaseLease?.(leaseParams({ reuseLease: true }))).resolves.toEqual(destroyed);
+      expect(mockKill).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalled();
+      mockPause.mockReset();
+      mockGetInfo.mockReset();
+    });
+
+    describe("a not-found answer proves absence only with the key that created the sandbox", () => {
+      const fingerprint = (key: string) => createHash("sha256").update(key, "utf8").digest("hex").slice(0, 16);
+
+      it("records a non-reversible fingerprint of the key in the lease metadata", async () => {
+        mockCreate.mockResolvedValue(createMockSandbox());
+        const lease = await plugin.definition.onEnvironmentAcquireLease?.({
+          driverKey: "e2b", companyId: "company-1", environmentId: "env-1", runId: "run-1",
+          config: { template: "base", apiKey: "resolved-key", timeoutMs: 300000, reuseLease: false },
+        });
+        expect(lease?.metadata?.apiKeyFingerprint).toBe(fingerprint("resolved-key"));
+        expect(JSON.stringify(lease)).not.toContain("resolved-key");
+
+        mockConnect.mockResolvedValue(createMockSandbox());
+        const resumed = await plugin.definition.onEnvironmentResumeLease?.({
+          driverKey: "e2b", companyId: "company-1", environmentId: "env-1", runId: "run-2",
+          providerLeaseId: "sandbox-123",
+          config: { template: "base", apiKey: "rotated-key", timeoutMs: 300000, reuseLease: true },
+        });
+        expect(resumed?.metadata?.apiKeyFingerprint).toBe(fingerprint("rotated-key"));
+      });
+
+      it("refuses a destroyed receipt when the key changed since the sandbox was created", async () => {
+        const created = { leaseMetadata: { apiKeyFingerprint: fingerprint("original-key") } };
+        mockKill.mockResolvedValue(false);
+        await expect(plugin.definition.onEnvironmentReleaseLease?.(leaseParams({}, created)))
+          .rejects.toThrow("not the one that created it");
+        await expect(plugin.definition.onEnvironmentDestroyLease?.(leaseParams({}, created)))
+          .rejects.toThrow("not the one that created it");
+        // A kill that found the sandbox proves this key can reach it.
+        mockKill.mockResolvedValueOnce(true);
+        await expect(plugin.definition.onEnvironmentDestroyLease?.(leaseParams({}, created))).resolves.toEqual(destroyed);
+        mockKill.mockReset();
+
+        mockPause.mockRejectedValueOnce(new MockSandboxNotFoundError("gone"));
+        await expect(plugin.definition.onEnvironmentReleaseLease?.(leaseParams({ reuseLease: true }, created)))
+          .rejects.toThrow("not the one that created it");
+        expect(mockKill).not.toHaveBeenCalled();
+      });
+
+      it("accepts the host-level key only when it is the one that created the sandbox", async () => {
+        process.env.E2B_API_KEY = "host-key";
+        const hostConfig = { apiKey: null };
+        mockKill.mockResolvedValue(false);
+        await expect(plugin.definition.onEnvironmentDestroyLease?.(
+          leaseParams(hostConfig, { leaseMetadata: { apiKeyFingerprint: fingerprint("host-key") } }),
+        )).resolves.toEqual(destroyed);
+        // A lease from an older connector has no fingerprint, and the host key
+        // may belong to another account.
+        await expect(plugin.definition.onEnvironmentDestroyLease?.(leaseParams(hostConfig)))
+          .rejects.toThrow("not the one that created it");
+        mockKill.mockReset();
+      });
+
+      it("inspects with the same rule", async () => {
+        const inspect = (config: Record<string, unknown>, leaseMetadata?: Record<string, unknown>) =>
+          plugin.definition.onEnvironmentInspectLease!({
+            driverKey: "e2b", companyId: "company-1", environmentId: "env-1", config, providerLeaseId: "sandbox-1",
+            ...(leaseMetadata ? { leaseMetadata } : {}),
+          });
+        mockGetInfo.mockRejectedValueOnce(new MockSandboxNotFoundError("gone"));
+        await expect(inspect({ apiKey: "resolved-key" }, { apiKeyFingerprint: fingerprint("original-key") }))
+          .resolves.toEqual({ providerLeaseId: "sandbox-1", state: "unknown" });
+        process.env.E2B_API_KEY = "host-key";
+        mockGetInfo.mockRejectedValueOnce(new MockSandboxNotFoundError("gone"));
+        await expect(inspect({}, { apiKeyFingerprint: fingerprint("host-key") }))
+          .resolves.toEqual({ providerLeaseId: "sandbox-1", state: "destroyed" });
+        expect(mockGetInfo).toHaveBeenLastCalledWith("sandbox-1", { apiKey: "host-key" });
+      });
+    });
+
+    it("fails clearly when the environment has no key and the worker has no host key", async () => {
+      await expect(plugin.definition.onEnvironmentAcquireLease?.({
+        driverKey: "e2b", companyId: "company-1", environmentId: "env-1", runId: "run-1",
+        config: { template: "base", apiKey: null, timeoutMs: 300000, reuseLease: false },
+      })).rejects.toThrow(/no API key: set one on the environment.*never for a build installed from another local path/);
+      await expect(plugin.definition.onEnvironmentDestroyLease?.(leaseParams({ apiKey: null })))
+        .rejects.toThrow("no API key");
+      expect(mockCreate).not.toHaveBeenCalled();
+      expect(mockKill).not.toHaveBeenCalled();
     });
 
     it("kills a reusable lease whose pause fails, and throws when that kill fails too", async () => {
