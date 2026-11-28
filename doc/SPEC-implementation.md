@@ -874,7 +874,9 @@ apply the lifecycle change. Pause, clear-error, terminate, approval, and
 key-management routes remain board-only.
 
 An ordinary standard agent receives a direct `agents:configure` grant on
-creation. Existing agents keep their current permissions; no backfill runs.
+creation, unless the operator replaces the default set with
+`PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS`. Existing agents keep their current
+permissions; no backfill runs.
 Low-trust and managed built-in agents do not receive this default. See
 [agent permission defaults](agent-permission-defaults.md) for the full inventory.
 Agent-authenticated changes cannot set or restore host-executed process adapter

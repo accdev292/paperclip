@@ -143,6 +143,7 @@ import {
   type ManagedInstanceConfig,
 } from "./services/managed-config.js";
 import { getOperatorSettingDefaults } from "./services/setting-defaults.js";
+import { readAgentDefaultGrantPolicy } from "./lib/agent-default-grant-policy.js";
 import { setupEnvironmentCustomImageTerminalWebSocketServer } from "./realtime/environment-custom-image-terminal-ws.js";
 import { setupLiveEventsWebSocketServer } from "./realtime/live-events-ws.js";
 import { cloudActorHeaderSourceFromHeaders, resolveCloudTenantActor } from "./middleware/auth.js";
@@ -902,6 +903,23 @@ async function startServerWithDatabaseTeardown(
     }
   } catch (err) {
     logger.error({ err }, "invalid PAPERCLIP_SETTING_DEFAULTS; refusing to start (fail closed)");
+    throw err;
+  }
+
+  // Default agent grants (PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS and
+  // PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS). Validated before startup reconcile
+  // re-ensures root grants: an empty value or an unknown permission key
+  // refuses startup instead of falling back to Paperclip's broader defaults.
+  try {
+    const grantPolicy = readAgentDefaultGrantPolicy();
+    if (grantPolicy.newAgent || grantPolicy.rootAgent) {
+      logger.warn(
+        { newAgentDefaultGrants: grantPolicy.newAgent, rootAgentDefaultGrants: grantPolicy.rootAgent },
+        "operator agent default grant policy active",
+      );
+    }
+  } catch (err) {
+    logger.error({ err }, "invalid agent default grant policy; refusing to start (fail closed)");
     throw err;
   }
 

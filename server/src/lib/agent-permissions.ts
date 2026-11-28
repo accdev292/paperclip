@@ -1,6 +1,10 @@
 import { LOW_TRUST_REVIEW_PRESET, type PermissionKey } from "@paperclipai/shared";
 
-/** Direct grants for newly activated standard agents. Existing agents are not backfilled. */
+/**
+ * Direct grants for newly activated standard agents. Existing agents are not
+ * backfilled. PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS can replace this set; read it
+ * through newStandardAgentDefaultGrantKeys() in agent-default-grant-policy.ts.
+ */
 export const NEW_STANDARD_AGENT_DEFAULT_GRANT_KEYS = [
   "agents:read",
   "agents:configure",
@@ -17,6 +21,17 @@ export const NEW_STANDARD_AGENT_DEFAULT_GRANT_KEYS = [
   "tasks:assign",
   "tasks:assign_scope",
   "tasks:manage_active_checkouts",
+] as const satisfies readonly PermissionKey[];
+
+/**
+ * Grants that startup reconcile, company creation and the agent create route
+ * ensure on a company's single root CEO agent, even after an operator removed
+ * them. PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS can replace this set;
+ * read it through rootAgentDefaultGrantKeys() in agent-default-grant-policy.ts.
+ */
+export const ROOT_AGENT_DEFAULT_CHANGE_GRANT_KEYS = [
+  "agents:configure",
+  "skills:create",
 ] as const satisfies readonly PermissionKey[];
 
 export function newStandardAgentGrantScope(

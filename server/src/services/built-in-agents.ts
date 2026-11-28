@@ -35,6 +35,7 @@ import {
   stockHash,
   type ManagedResourceStockStatus,
 } from "./managed-resource-drift.js";
+import { rootAgentDefaultGrantKeys } from "../lib/agent-default-grant-policy.js";
 
 export type BuiltInAgentStatus = "not_provisioned" | "pending_approval" | "needs_setup" | "ready" | "paused";
 
@@ -486,7 +487,6 @@ const DEFINITIONS_BY_KEY = new Map(DEFINITIONS.map((definition) => [definition.k
 // seeded. Add a definition key here to restore automatic provisioning.
 const AUTO_PROVISION_ON_COMPANY_CREATE_KEYS = new Set<string>([]);
 
-const ROOT_AGENT_DEFAULT_CHANGE_GRANTS: PermissionKey[] = ["agents:configure", "skills:create"];
 const BUILT_IN_AGENT_DEFAULT_GRANTS: Record<string, PermissionKey[]> = {
   "reflection-coach": ["agents:suggest-changes", "skills:suggest-changes"],
 };
@@ -826,7 +826,7 @@ export function builtInAgentService(db: Db) {
     return nonBuiltInRoots.length === 1 ? nonBuiltInRoots[0]!.id : null;
   }
 
-  async function ensureAgentDefaultGrants(companyId: string, agentId: string, grantKeys: PermissionKey[]) {
+  async function ensureAgentDefaultGrants(companyId: string, agentId: string, grantKeys: readonly PermissionKey[]) {
     if (grantKeys.length === 0) return 0;
     await accessSvc.ensureMembership(companyId, "agent", agentId, "member", "active");
     let ensured = 0;
@@ -858,7 +858,7 @@ export function builtInAgentService(db: Db) {
       agent.status !== "pending_approval"
     );
     if (rootCeoRows.length !== 1) return 0;
-    return ensureAgentDefaultGrants(companyId, rootCeoRows[0]!.id, ROOT_AGENT_DEFAULT_CHANGE_GRANTS);
+    return ensureAgentDefaultGrants(companyId, rootCeoRows[0]!.id, rootAgentDefaultGrantKeys());
   }
 
   async function ensureCompanyDefaultAgentGrants(companyId: string) {

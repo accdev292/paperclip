@@ -28,6 +28,8 @@ All environment variables that Paperclip uses for server configuration.
 | `PAPERCLIP_RUNNER_REMOTE_PROVIDER_PACK_PATH` | `/opt/paperclip-runner/provider-pack` in Docker; otherwise unset | Host-local path to the immutable provider pack built by `pnpm --filter @paperclipai/paperclip-runner build:provider-pack`. Stamped standard Docker images include the pack; downstream compositions and the `cloud` target inherit it. Unstamped local Docker builds skip pack generation. The pack includes its target-built Node 24.11+ runtime, locked production dependencies, OpenCode proxy/executable, and ACPX sidecar. Remote OpenCode and ACPX fail closed without it. A preinstalled pack is accepted only when its complete digested manifest matches this build-owned pack; otherwise Paperclip stages this pack into the sandbox. |
 | `PAPERCLIP_HIDDEN_SETTINGS` | (unset) | Comma-separated settings surfaces to hide from the UI and floor at the API, for operators hosting Paperclip for others (managed cloud, internal shared server). See [Hiding settings surfaces](#hiding-settings-surfaces). |
 | `PAPERCLIP_SETTING_DEFAULTS` | (unset) | JSON object replacing the schema default of selected instance settings, for hosting operators. See [Operator setting defaults](#operator-setting-defaults). |
+| `PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS` | (Paperclip's set) | `none` or a comma-separated list of permission keys that replaces the direct grants a new standard agent receives. See [Default agent grants](#default-agent-grants). |
+| `PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS` | (Paperclip's set) | `none` or a comma-separated list of permission keys that replaces the grants Paperclip keeps on a company's single root CEO agent. See [Default agent grants](#default-agent-grants). |
 
 Daytona connectivity for `paperclip_runner` uses authenticated provider
 WebSocket ingress and follows the instance experimental setting
@@ -178,6 +180,50 @@ also hides the control and floors value-changing writes.
 Unknown field names are logged and ignored (mixed-version fleet safe).
 Malformed JSON or an invalid value for a known field refuses startup — policy
 configuration fails closed.
+
+### Default agent grants
+
+Paperclip gives agents two sets of direct permission grants by default (see
+`doc/agent-permission-defaults.md`):
+
+- **A new standard agent** receives `agents:read`, `agents:configure`,
+  `agents:suggest-changes`, `skills:create`, `skills:suggest-changes`,
+  `tools:manage_connections`, `tools:manage_profiles`, `tools:view_audit`,
+  `audit:view_agent_actions`, `tools:use`, `tools:manage_runtime`,
+  `inbox:manage`, `tasks:assign`, `tasks:assign_scope`, and
+  `tasks:manage_active_checkouts` when it is created or its hire is approved,
+  and an approved invitation keeps them.
+- **A company's single root CEO agent** (no manager, role `ceo`) has
+  `agents:configure` and `skills:create` re-applied at every startup, when its
+  company is created, and whenever an agent is created through
+  `POST /api/companies/{companyId}/agents`, even after an operator removes them.
+
+`PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS` and `PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS`
+replace those sets. Each takes `none` (no grants) or a comma-separated list of
+permission keys; unset keeps Paperclip's set. The new-agent scopes still apply
+to the keys you keep: `tasks:assign_scope` covers the agent's own reporting
+subtree and `inbox:manage` the responsible user's inbox.
+
+Example: `PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS=tasks:assign` and
+`PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS=none` give a new agent only task
+assignment and stop re-applying configuration grants to the root agent.
+
+- The variables change what Paperclip grants from then on. They never remove
+  a grant an agent already holds: remove those once on the agent's
+  permissions page or through the API.
+- Low-trust and managed built-in agents keep their own narrower grants either
+  way.
+- The agent hire and create API routes also grant `tasks:assign` to each
+  agent they create, the grant behind its "can assign tasks" setting, whatever
+  the variable says.
+- Removing `skills:create` and `skills:suggest-changes` does not by itself stop
+  an agent from changing company skills. The company skill policy decides
+  that, and a company without one lets every agent change them. Under a policy
+  whose default effect is `deny`, either grant still allows every skill change
+  that no explicit rule of the policy decides.
+
+An empty value or an unknown permission key refuses startup; it never falls
+back to Paperclip's set.
 
 ## Secrets
 

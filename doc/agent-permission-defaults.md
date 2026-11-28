@@ -25,6 +25,15 @@ The new direct grants do not grant company administration, user permission manag
 
 Agent-authenticated callers cannot set process adapter configuration or switch an existing agent onto the process adapter. For local adapters, they cannot change host command, argument, working-directory, arbitrary environment, or filesystem sandbox command settings. Provider credential secret references on known environment keys remain allowed so agents can hire peers with their own credentials. When a caller uses an AI connection pool, a new peer can use a plain provider authentication override on the small allowlist of supported keys. Arbitrary environment keys remain blocked. The same limits apply to creation, hiring, adapter switches, and configuration rollback. They also cannot restore host-executed workspace commands through a configuration revision. This keeps host-executed commands under board control while standard agents configure other supported agent settings.
 
+## Operator policy
+
+The instance operator can replace two default sets with server environment variables, read and validated at startup ([Default agent grants](../docs/deploy/environment-variables.md#default-agent-grants)):
+
+- `PAPERCLIP_NEW_AGENT_DEFAULT_GRANTS` replaces the direct grants above, on every path that applies them: activation, pending-hire approval and invitation approval. The `tasks:assign_scope` and `inbox:manage` scopes still apply to the keys it keeps.
+- `PAPERCLIP_ROOT_AGENT_DEFAULT_GRANTS` replaces `agents:configure` and `skills:create`, which startup reconcile, company creation and the agent create route otherwise re-apply to a company's single root CEO agent even after an operator removes them.
+
+Each takes `none` or a comma-separated list of permission keys. An empty value or an unknown key refuses startup; it never falls back to these defaults. Neither variable removes a grant an agent already holds. The hire and create routes still grant `tasks:assign` to the agents they create, as the "can assign tasks" setting. Skill changes stay under the company skill policy: with no policy, any agent can change company skills; with a deny default, `skills:create` or `skills:suggest-changes` still allows every change that no explicit rule decides.
+
 ## Exceptions and rollout
 
 The new direct grants are withheld from low trust agents and managed built-in agents. Low trust run or project policies can also deny privileged actions even if an agent has a grant. A standard pending new hire receives the new default set when approved and activated. Invitation approval retains the set when it replaces a new agent's grants and preserves any explicitly scoped default grant. Existing scoped grants stay unchanged. A grant removed by an operator stays removed; ordinary updates and startup do not reapply it.
