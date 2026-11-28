@@ -133,8 +133,16 @@ async function changeLockedAgent(tx: Db, effects: LifecycleEffects, agent: Lifec
   if (["complete", "reconcile"].includes(command) && next === "paused" && holds.length === 1 && holds[0] === "setup"
     && await effects.setupRequiresPreparation(tx, agent.companyId, agent.defaultEnvironmentId, agent)) next = "preparing";
   if (next === agent.lifecycleState) {
-    if (JSON.stringify(holds) !== JSON.stringify(agent.lifecycleHolds) || agent.pauseReason !== (holds[0] ?? null)) {
-      const [updated] = await tx.update(agents).set({ lifecycleHolds: holds, pauseReason: holds[0] ?? null }).where(eq(agents.id, agent.id)).returning();
+    // The pause's host step accepts weaker stop evidence once no hold remains
+    // (a resume returns to work without claiming `paused`). When holds appear
+    // or all go, redo that step under the rule that now applies, at once.
+    const restartPauseStop = agent.lifecycleState === "pausing" && !holds.length !== !agent.lifecycleHolds.length;
+    if (restartPauseStop) await effects.notifyWork(tx);
+    if (restartPauseStop || JSON.stringify(holds) !== JSON.stringify(agent.lifecycleHolds) || agent.pauseReason !== (holds[0] ?? null)) {
+      const [updated] = await tx.update(agents).set({ lifecycleHolds: holds, pauseReason: holds[0] ?? null,
+        ...(restartPauseStop ? { lifecycleError: null, updatedAt: new Date(),
+          lifecycleOperation: sql`jsonb_set(${agents.lifecycleOperation} - 'retryAt', '{hostComplete}', 'false'::jsonb)` } : {}),
+      }).where(eq(agents.id, agent.id)).returning();
       return updated;
     }
     return agent;
@@ -243,7 +251,11 @@ export function createLifecycleStore(db: Db, effects: LifecycleEffects): Lifecyc
       const rows = await db.update(agents).set({
         lifecycleOperation: sql`jsonb_set(${agents.lifecycleOperation}, '{hostComplete}', 'true'::jsonb)`,
       }).where(and(eq(agents.id, agent.id), eq(agents.lifecycleVersion, agent.lifecycleVersion),
-        sql`${agents.lifecycleOperation}->>'leaseOwner' = ${owner}`)).returning({ id: agents.id });
+        sql`${agents.lifecycleOperation}->>'leaseOwner' = ${owner}`,
+        // The pause's stop rule depends on whether holds remain (see changeLockedAgent).
+        agent.lifecycleState === "pausing"
+          ? sql`(jsonb_array_length(${agents.lifecycleHolds}) = 0) = ${!agent.lifecycleHolds?.length}` : undefined,
+      )).returning({ id: agents.id });
       return rows.length > 0;
     },
     async completePlugin(agent, owner, pluginId) {

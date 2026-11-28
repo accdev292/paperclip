@@ -79,8 +79,19 @@ export function createLifecycleDriver(db: Db, manager: PluginWorkerManager): Lif
             inArray(heartbeatRuns.status, [...CANCELLABLE_HEARTBEAT_RUN_STATUSES]),
             sql`not (coalesce(${heartbeatRuns.resultJson}, '{}'::jsonb) ? 'pauseStop')`));
         }
-        if (!await heartbeat.stopInvocationsForAgents(ids, reason,
-          { preservePauseDeferred: agent.lifecycleState === "pausing" })) return "pending";
+        const stop = await heartbeat.agentInvocationStopState(ids, reason,
+          { preservePauseDeferred: agent.lifecycleState === "pausing" });
+        if (stop === "running") return "pending";
+        if (stop === "unconfirmed") {
+          // The host has nothing left to stop; only proof that an already
+          // terminal execution ended is missing, and no retry can produce it.
+          // A resume removed every hold: return to work without claiming
+          // `paused`. The run's task keeps its own stop-proof gate.
+          if (agent.lifecycleState === "pausing" && !agent.lifecycleHolds?.length) return "complete";
+          // `paused` and termination claim that work stopped. Report why it
+          // cannot be claimed, and let the failure backoff retry it.
+          throw Object.assign(new Error("A cancelled execution has no stop proof"), { code: "execution_stop_unconfirmed" });
+        }
       }
       return "complete";
     },

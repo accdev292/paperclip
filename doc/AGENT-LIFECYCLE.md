@@ -89,6 +89,25 @@ records `dispatching` in the same lease renewal that admits the adapter, and a
 terminal run cannot renew. A run without a controller lease did not keep its
 stage, so its stage proves nothing.
 
+Sometimes the host has nothing left to stop, but an execution that already
+ended on the host side lacks this proof, and no retry can produce it. A provider
+plugin that returns nothing from release or destroy gives no termination
+receipt, and a run can end without a recorded process. The agent then stays in
+`pausing` or `terminating` and receives no new work. It never reaches `paused`
+or `terminated` on weaker evidence. The host step fails with the fixed reason
+`execution_stop_unconfirmed`: the agent page shows it, and the worker retries
+after the failure delay instead of every two seconds.
+
+A resume while the agent is `pausing` removes the hold, and the pause's host
+step runs again at once. With no hold left, that step completes as soon as the
+host has nothing left to stop, even without the missing proof. The agent moves
+through `resuming` to its saved state and never shows `paused`. A live process,
+an unreleased lease, or a live controller lease still keeps the resume waiting.
+The task of an unproven run keeps its own stop-proof gate for continuation. If
+a hold returns before the step completes, the step runs again and requires the
+full proof. A budget or company hold that policy lifts during `pausing` follows
+the same rule.
+
 ## Commands and transactions
 
 `requestHire` writes the agent record before preparation starts.
