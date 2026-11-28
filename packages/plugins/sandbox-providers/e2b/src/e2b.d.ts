@@ -21,9 +21,26 @@ declare module "e2b" {
     wait(): Promise<SandboxRunResult>;
   }
 
+  export interface SandboxApiOpts {
+    apiKey?: string;
+    requestTimeoutMs?: number;
+  }
+
+  export interface SandboxInfo {
+    sandboxId: string;
+    state: "running" | "paused";
+  }
+
   export class Sandbox {
     sandboxId: string;
     sandboxDomain?: string;
+    /** `true` when it killed the sandbox, `false` when E2B has no such sandbox. */
+    static kill(sandboxId: string, opts?: SandboxApiOpts): Promise<boolean>;
+    /** Throws SandboxNotFoundError when E2B has no such sandbox. */
+    static getInfo(sandboxId: string, opts?: SandboxApiOpts): Promise<SandboxInfo>;
+    /** `true` when it paused the sandbox, `false` when it was already paused.
+     * Throws SandboxNotFoundError when E2B has no such sandbox. */
+    static pause(sandboxId: string, opts?: SandboxApiOpts & { mode?: "full" | "filesystem" }): Promise<boolean>;
     static create(
       templateOrOptions?: string | Record<string, unknown>,
       maybeOptions?: Record<string, unknown>,

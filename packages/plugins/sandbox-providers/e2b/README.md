@@ -22,6 +22,18 @@ Configure E2B from `Instance Settings -> Environments`, not from the plugin's pl
 - When you save an environment, Paperclip stores pasted API keys as company secrets.
 - `E2B_API_KEY` remains an optional host-level fallback when an environment omits the key.
 
+## Lease teardown
+
+Paperclip treats a cancelled remote run as stopped only when the provider confirms it, so every teardown hook returns a receipt or throws:
+
+- Releasing an ephemeral lease (`reuseLease: false`) and destroying any lease kill the sandbox by ID (`Sandbox.kill`). Killed, or already gone at E2B, returns `{ providerLeaseId, state: "destroyed" }`.
+- Releasing a reusable lease (`reuseLease: true`) pauses it in filesystem mode and returns `state: "stopped"`. A filesystem pause drops memory, so the run's processes end and only its files are kept; the next run resumes the sandbox with a cold boot. A pause that fails falls back to a kill. A sandbox E2B no longer has returns `state: "destroyed"`.
+- A release with `resourceDisposition: "stop_and_retain"`, and `onEnvironmentStopLease`, only pause in filesystem mode. They never kill, and a sandbox that is gone throws.
+- Any other answer from E2B (authentication, rate limit, network) throws. The host then keeps the lease in `pending_cleanup` and its cleanup retry calls destroy again.
+- `onEnvironmentInspectLease` reads the sandbox with `Sandbox.getInfo` and never starts or stops it: `running` is `active`, `paused` is `stopped` and not found is `destroyed`. It answers `unknown` when the environment has no API key of its own, because the `E2B_API_KEY` fallback may belong to another account. Other errors throw.
+
+Teardown uses E2B's static calls, which address the sandbox by ID. `Sandbox.connect` would first resume a paused sandbox.
+
 ## Local development
 
 ```bash

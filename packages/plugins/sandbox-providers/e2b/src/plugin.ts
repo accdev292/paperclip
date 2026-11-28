@@ -12,13 +12,16 @@ import type {
   PluginEnvironmentDestroyLeaseParams,
   PluginEnvironmentExecuteParams,
   PluginEnvironmentExecuteResult,
+  PluginEnvironmentInspectLeaseParams,
   PluginEnvironmentLease,
+  PluginEnvironmentLeaseObservation,
   PluginEnvironmentProbeParams,
   PluginEnvironmentProbeResult,
   PluginEnvironmentRealizeWorkspaceParams,
   PluginEnvironmentRealizeWorkspaceResult,
   PluginEnvironmentReleaseLeaseParams,
   PluginEnvironmentResumeLeaseParams,
+  PluginEnvironmentTerminationReceipt,
   PluginEnvironmentValidateConfigParams,
   PluginEnvironmentValidationResult,
 } from "@paperclipai/plugin-sdk";
@@ -116,14 +119,6 @@ async function connectSandbox(config: E2bDriverConfig, providerLeaseId: string):
   });
 }
 
-async function connectForCleanup(config: E2bDriverConfig, providerLeaseId: string): Promise<Sandbox | null> {
-  try {
-    return await connectSandbox(config, providerLeaseId);
-  } catch (error) {
-    if (error instanceof SandboxNotFoundError) return null;
-    throw error;
-  }
-}
 
 function leaseMetadata(input: {
   config: E2bDriverConfig;
@@ -190,26 +185,42 @@ function buildLoginShellScript(input: {
   ].join(" && ");
 }
 
-async function killSandboxBestEffort(sandbox: Sandbox, reason: string): Promise<void> {
-  await sandbox.kill().catch((error) => {
-    console.warn(`Failed to kill E2B sandbox during ${reason}: ${formatErrorMessage(error)}`);
-  });
+// Teardown goes through the static API calls, which address the sandbox by ID.
+// `Sandbox.connect` would first resume a paused sandbox. Each call either
+// returns E2B's answer or throws (authentication, rate limit, network), so a
+// receipt below always comes from the provider, never from a swallowed error.
+async function destroySandbox(
+  config: E2bDriverConfig,
+  providerLeaseId: string,
+): Promise<PluginEnvironmentTerminationReceipt> {
+  // `true`: E2B killed it. `false`: E2B has no such sandbox. Both mean that
+  // nothing can run there any more.
+  await Sandbox.kill(providerLeaseId, { apiKey: resolveApiKey(config) });
+  return { providerLeaseId, state: "destroyed" };
 }
 
-async function releaseSandboxBestEffort(sandbox: Sandbox, reuseLease: boolean): Promise<void> {
-  if (!reuseLease) {
-    await killSandboxBestEffort(sandbox, "lease release");
-    return;
-  }
+// A stop must end the run's processes and keep its files. E2B's default pause
+// snapshots memory too, and resuming it revives those processes, so it is not a
+// stop. A filesystem pause drops memory: a later resume cold-boots from disk.
+// Throws SandboxNotFoundError when the sandbox is gone, whose files are gone too.
+async function stopSandbox(
+  config: E2bDriverConfig,
+  providerLeaseId: string,
+): Promise<PluginEnvironmentTerminationReceipt> {
+  // `false` means already paused. This connector only pauses in filesystem
+  // mode; a sandbox paused with memory by an older connector is not told apart.
+  await Sandbox.pause(providerLeaseId, { apiKey: resolveApiKey(config), mode: "filesystem" });
+  return { providerLeaseId, state: "stopped" };
+}
 
-  try {
-    await sandbox.pause();
-  } catch (error) {
-    console.warn(
-      `Failed to pause E2B sandbox during lease release: ${formatErrorMessage(error)}. Attempting kill instead.`,
-    );
-    await killSandboxBestEffort(sandbox, "lease release fallback cleanup");
+async function stopLease(
+  params: PluginEnvironmentReleaseLeaseParams,
+): Promise<PluginEnvironmentTerminationReceipt> {
+  if (!params.providerLeaseId) {
+    throw new Error("No provider lease ID available to stop.");
   }
+  // Never falls back to kill: the caller asked to keep the files.
+  return await stopSandbox(parseDriverConfig(params.config), params.providerLeaseId);
 }
 
 const plugin = definePlugin({
@@ -329,23 +340,58 @@ const plugin = definePlugin({
 
   async onEnvironmentReleaseLease(
     params: PluginEnvironmentReleaseLeaseParams,
-  ): Promise<void> {
+  ): Promise<PluginEnvironmentTerminationReceipt | void> {
     if (!params.providerLeaseId) return;
+    if (params.resourceDisposition === "stop_and_retain") return await stopLease(params);
     const config = parseDriverConfig(params.config);
-    const sandbox = await connectForCleanup(config, params.providerLeaseId);
-    if (!sandbox) return;
+    if (!config.reuseLease) return await destroySandbox(config, params.providerLeaseId);
 
-    await releaseSandboxBestEffort(sandbox, config.reuseLease);
+    try {
+      return await stopSandbox(config, params.providerLeaseId);
+    } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        return { providerLeaseId: params.providerLeaseId, state: "destroyed" };
+      }
+      console.warn(
+        `Failed to pause E2B sandbox during lease release: ${formatErrorMessage(error)}. Attempting kill instead.`,
+      );
+      // A failed kill throws, so the host keeps the lease for its cleanup retry.
+      return await destroySandbox(config, params.providerLeaseId);
+    }
   },
+
+  onEnvironmentStopLease: stopLease,
 
   async onEnvironmentDestroyLease(
     params: PluginEnvironmentDestroyLeaseParams,
-  ): Promise<void> {
+  ): Promise<PluginEnvironmentTerminationReceipt | void> {
     if (!params.providerLeaseId) return;
+    return await destroySandbox(parseDriverConfig(params.config), params.providerLeaseId);
+  },
+
+  async onEnvironmentInspectLease(
+    params: PluginEnvironmentInspectLeaseParams,
+  ): Promise<PluginEnvironmentLeaseObservation> {
+    const unknown = { providerLeaseId: params.providerLeaseId, state: "unknown" as const };
+    // This connector creates no sandbox under a creation-operation identity.
+    if (params.creationOperation !== undefined) return unknown;
+    // E2B answers "not found" for a sandbox of another account. A host-level
+    // E2B_API_KEY fallback may have changed accounts since this allocation, so
+    // only the environment's own key can observe it.
+    if (typeof params.config.apiKey !== "string" || !params.config.apiKey.trim()) return unknown;
     const config = parseDriverConfig(params.config);
-    const sandbox = await connectForCleanup(config, params.providerLeaseId);
-    if (!sandbox) return;
-    await killSandboxBestEffort(sandbox, "lease destroy");
+    try {
+      // getInfo only reads state; connect would resume a paused sandbox.
+      const info = await Sandbox.getInfo(params.providerLeaseId, { apiKey: resolveApiKey(config) });
+      if (info.sandboxId !== params.providerLeaseId) return unknown;
+      return { providerLeaseId: params.providerLeaseId, state: info.state === "paused" ? "stopped" : "active" };
+    } catch (error) {
+      if (error instanceof SandboxNotFoundError) {
+        return { providerLeaseId: params.providerLeaseId, state: "destroyed" };
+      }
+      // Authentication, rate-limit and network failures are not absence.
+      throw error;
+    }
   },
 
   async onEnvironmentRealizeWorkspace(
