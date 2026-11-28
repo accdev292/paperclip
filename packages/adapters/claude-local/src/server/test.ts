@@ -309,16 +309,13 @@ export async function testEnvironment(
     }
   }
 
+  // Every configured command gets the hello probe, so lifecycle verification
+  // can pass for a launcher that ends up running `claude`. A remote probe runs
+  // that command, as each run does. A local probe always runs the trusted
+  // `claude` below instead: this route also tests unsaved configurations, and
+  // a host Test must never run an executable its caller chose.
   if (canRunProbe && configuredModelIsCompatible) {
-    if (!claudeCommandLooksLike(command, "claude")) {
-      checks.push({
-        code: "claude_hello_probe_skipped_custom_command",
-        level: "info",
-        message: "Skipped hello probe because command is not `claude`.",
-        detail: command,
-        hint: "Use the `claude` CLI command to run the automatic login and installation probe.",
-      });
-    } else if (localProbe && !localProbe.command) {
+    if (localProbe && !localProbe.command) {
       // The trusted server PATH holds no `claude`, so the local probe cannot
       // run. Report a warn, never a silent pass.
       checks.push({

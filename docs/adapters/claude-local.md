@@ -166,6 +166,17 @@ Use the "Test Environment" button in the UI to validate the adapter config. It c
 - API key/auth mode hints (`ANTHROPIC_API_KEY` vs `CLAUDE_CODE_OAUTH_TOKEN` vs subscription login)
 - A live hello probe (`claude --print - --output-format stream-json --verbose` with prompt `Respond with hello.`) to verify CLI readiness
 
+On the CLI engine (`engine: "cli"`) the hello probe runs for any `command`, so
+an agent that runs Claude through its own launcher passes lifecycle
+verification and becomes ready. On a sandbox or SSH target the probe runs the
+configured command with those arguments, where the agent runs. On the
+Paperclip host the Test never runs the configured executable: for any
+`command` it runs the `claude` found on the server's own `PATH`, and takes
+only the Claude, Anthropic and Bedrock credentials from the adapter `env`,
+because the Test also accepts unsaved configurations. The selected model's
+minimum CLI version check, and the private install of a compatible CLI in a
+sandbox, still apply only to a command named `claude`.
+
 The probe sees the same layered env as a real run: when an environment is
 selected, its environment variables (secret refs included) are resolved and
 merged under the adapter config's `env`, so environment-level auth is

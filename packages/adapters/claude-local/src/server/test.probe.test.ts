@@ -677,6 +677,24 @@ describe("claude CLI local hello probe hardening", () => {
     }
   });
 
+  it("probes the trusted claude, never the configured launcher, for a local custom command", async () => {
+    probeResult.value = { exitCode: 0, stdout: successStdout, stderr: "" };
+
+    const result = await testEnvironment({
+      companyId: "company-1",
+      adapterType: "claude_local",
+      config: { model: "claude-opus-5", engine: "cli", command: "/opt/tools/claude-launcher" },
+      executionTarget: null,
+      environmentName: null,
+    });
+
+    expect(runAdapterExecutionTargetProcess).toHaveBeenCalledTimes(1);
+    const call = runAdapterExecutionTargetProcess.mock.calls[0] as unknown as unknown[];
+    expect(call[2]).toBe(claudePath);
+    expect(result.checks).toContainEqual(expect.objectContaining({ code: "claude_hello_probe_passed", level: "info" }));
+    expect(result.checks.map((check) => check.code)).not.toContain("claude_hello_probe_skipped_custom_command");
+  });
+
   it("names the local host target on every result", async () => {
     probeResult.value = { exitCode: 0, stdout: successStdout, stderr: "" };
 

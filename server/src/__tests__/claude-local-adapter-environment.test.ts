@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -11,6 +11,28 @@ const ORIGINAL_BEDROCK_URL = process.env.ANTHROPIC_BEDROCK_BASE_URL;
 const ORIGINAL_CLAUDE_CONFIG_DIR = process.env.CLAUDE_CONFIG_DIR;
 const ORIGINAL_PAPERCLIP_HOME = process.env.PAPERCLIP_HOME;
 const ORIGINAL_PAPERCLIP_INSTANCE_ID = process.env.PAPERCLIP_INSTANCE_ID;
+const ORIGINAL_PATH = process.env.PATH;
+
+// A local Test probes the trusted `claude` on the host PATH for any command,
+// so put a stand-in first on PATH: these diagnostics must never start a real
+// Claude CLI installed on the machine that runs the suite.
+let standInDir: string | null = null;
+beforeEach(async () => {
+  standInDir = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-standin-"));
+  const standIn = path.join(standInDir, "claude");
+  await fs.writeFile(standIn, `#!/bin/sh
+cat >/dev/null
+printf '%s\\n' '{"type":"result","subtype":"success","is_error":false,"result":"hello","session_id":"s"}'
+`, "utf8");
+  await fs.chmod(standIn, 0o755);
+  process.env.PATH = `${standInDir}${path.delimiter}${ORIGINAL_PATH ?? ""}`;
+});
+
+afterEach(async () => {
+  process.env.PATH = ORIGINAL_PATH;
+  if (standInDir) await fs.rm(standInDir, { recursive: true, force: true });
+  standInDir = null;
+});
 
 afterEach(() => {
   resetClaudeCliCapabilitiesCacheForTests();

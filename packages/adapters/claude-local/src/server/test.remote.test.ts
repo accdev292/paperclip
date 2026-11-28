@@ -140,6 +140,34 @@ describe("claude sandbox auth-missing check", () => {
   });
 });
 
+describe("claude hello probe with a custom command", () => {
+  const helloStdout = [
+    initLine,
+    '{"type":"result","subtype":"success","is_error":false,"result":"hello","session_id":"abc"}',
+  ].join("\n");
+
+  it.each([
+    ["a sandbox", sandboxTarget, "Daytona"],
+    ["an SSH host", sshTarget, "Remote host"],
+  ] as const)("runs the configured launcher on %s, as each run does", async (_label, target, environmentName) => {
+    probeResult.value = { exitCode: 0, stdout: helloStdout, stderr: "" };
+
+    const result = await testEnvironment({
+      companyId: "company-1",
+      adapterType: "claude_local",
+      config: { model: "claude-opus-5", engine: "cli", command: "/usr/local/bin/claude-launcher" },
+      executionTarget: target,
+      environmentName,
+    });
+
+    const calls = runAdapterExecutionTargetProcess.mock.calls as unknown as unknown[][];
+    const probe = calls.find((call) => (call[3] as string[]).includes("--print"));
+    expect(probe?.[2]).toBe("/usr/local/bin/claude-launcher");
+    expect(result.checks).toContainEqual(expect.objectContaining({ code: "claude_hello_probe_passed", level: "info" }));
+    expect(result.checks.map((check) => check.code)).not.toContain("claude_hello_probe_skipped_custom_command");
+  });
+});
+
 describe("claude CLI model compatibility check", () => {
   it("runs the hello probe with the compatible private CLI after updating an old sandbox", async () => {
     const command = "/home/daytona/paperclip-workspace/.paperclip-runtime/claude-cli/2.1.280/bin/claude";
