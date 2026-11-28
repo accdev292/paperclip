@@ -665,11 +665,18 @@ export async function resolveEnvironmentDriverConfigForRuntime(
     readOnlyCustomImageTemplate?: boolean;
     readOnlyInspection?: boolean;
     onResolvedCustomImageTemplate?: (identity: { id: string; capturedAt: string | null; templateKind: string; bindingField: string }) => void;
+    // The run and issue a secret read is recorded against when `issueId` and
+    // `heartbeatRunId` are absent. Unlike those two, it only labels the access
+    // event: it never applies the custom-image template, so a command on an
+    // existing lease can name its run without changing the config it gets.
+    accessAttribution?: { issueId?: string | null; heartbeatRunId?: string | null };
   },
 ): Promise<ParsedEnvironmentConfig> {
   const parsed = parseEnvironmentDriverConfig(environment);
   const secrets = secretService(db);
   const environmentId = environment.id;
+  const accessIssueId = context?.issueId ?? context?.accessAttribution?.issueId ?? null;
+  const accessHeartbeatRunId = context?.heartbeatRunId ?? context?.accessAttribution?.heartbeatRunId ?? null;
   if (parsed.driver === "ssh" && parsed.config.privateKeySecretRef && !environmentId) {
     throw unprocessable("Runtime secret resolution requires an environment id");
   }
@@ -691,8 +698,8 @@ export async function resolveEnvironmentDriverConfigForRuntime(
             consumerId: environmentId!,
             actorType: "system",
             actorId: null,
-            issueId: context?.issueId ?? null,
-            heartbeatRunId: context?.heartbeatRunId ?? null,
+            issueId: accessIssueId,
+            heartbeatRunId: accessHeartbeatRunId,
             configPath: "privateKeySecretRef",
           },
         ),
@@ -712,8 +719,8 @@ export async function resolveEnvironmentDriverConfigForRuntime(
         readOnlyInspection: context?.readOnlyInspection,
         context: {
           consumerId: environmentId!,
-          issueId: context?.issueId ?? null,
-          heartbeatRunId: context?.heartbeatRunId ?? null,
+          issueId: accessIssueId,
+          heartbeatRunId: accessHeartbeatRunId,
         },
       }) as SandboxEnvironmentConfig;
     } else {

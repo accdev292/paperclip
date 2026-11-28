@@ -1497,6 +1497,7 @@ Rules:
    - activity logs
    - webhook delivery rows
    - error messages
+6. A `sandbox_provider` environment config is resolved with its secrets for each lifecycle call on a lease (acquire, realize, resume, capability check, release, destroy, teardown). Commands (`environmentExecute`) and native file syncs on the same lease share one resolution for up to 60 seconds, held only in server memory. A change to the environment config or to the lease metadata resolves again at once; a new or disabled secret version is seen within those 60 seconds; releasing, destroying or tearing down the lease drops it. Each resolution writes a `secret_access_events` row per secret, with `consumerType: "environment"` and the lease's run and issue.
 
 ## 23. Auditing
 

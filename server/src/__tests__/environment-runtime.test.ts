@@ -35,6 +35,7 @@ import {
   issues,
   plugins,
   projects,
+  secretAccessEvents,
 } from "@paperclipai/db";
 import {
   getEmbeddedPostgresTestSupport,
@@ -46,6 +47,7 @@ import {
   classifyEnvironmentCapabilities,
   environmentRuntimeService,
   findReusableSandboxLeaseId,
+  hasCachedPluginSandboxRuntimeConfig,
 } from "../services/environment-runtime.ts";
 import * as sandboxProviderRuntime from "../services/sandbox-provider-runtime.ts";
 import * as environmentsModule from "../services/environments.ts";
@@ -3459,6 +3461,117 @@ describeEmbeddedPostgres("environmentRuntimeService", () => {
         apiKey: "resolved-provider-key",
       }),
     }), 31234);
+  });
+
+  it("resolves a plugin sandbox lease's secrets once for repeated commands, within a short window", async () => {
+    const pluginId = randomUUID();
+    const { companyId, agentId, environment: baseEnvironment, runId } = await seedEnvironment();
+    const issueId = randomUUID();
+    await db.insert(issues).values({ id: issueId, companyId, title: "Cached sandbox config", status: "in_progress", assigneeAgentId: agentId });
+    const apiSecret = await secretService(db).create(companyId, {
+      name: `cached-plugin-api-key-${randomUUID()}`,
+      provider: "local_encrypted",
+      value: "first-provider-key",
+    });
+    const providerConfig = { provider: "cached-plugin", template: "base", apiKey: apiSecret.id, timeoutMs: 1234, reuseLease: false };
+    const environment: Environment = { ...baseEnvironment, name: "Cached Plugin Sandbox", driver: "sandbox", config: providerConfig };
+    await secretService(db).createBinding({
+      companyId,
+      secretId: apiSecret.id,
+      targetType: "environment",
+      targetId: environment.id,
+      configPath: "apiKey",
+    });
+    await environmentService(db).update(environment.id, { driver: "sandbox", name: environment.name, config: providerConfig });
+    await insertSandboxProviderPlugin(pluginId, {
+      pluginKey: "acme.cached-sandbox-provider",
+      packageName: "@acme/cached-sandbox-provider",
+      displayName: "Cached Sandbox Provider",
+      description: "Test schema-driven provider",
+      environmentDrivers: [{
+        driverKey: "cached-plugin",
+        kind: "sandbox_provider",
+        displayName: "Cached Sandbox",
+        configSchema: {
+          type: "object",
+          properties: {
+            template: { type: "string" },
+            apiKey: { type: "string", format: "secret-ref" },
+            timeoutMs: { type: "number" },
+            reuseLease: { type: "boolean" },
+          },
+        },
+      }],
+    });
+    const executedKeys: string[] = [];
+    const workerManager = {
+      isRunning: vi.fn((id: string) => id === pluginId),
+      call: vi.fn(async (_pluginId: string, method: string, params: any) => {
+        if (method === "environmentAcquireLease") {
+          return {
+            providerLeaseId: "sandbox-cached-1",
+            metadata: { provider: "cached-plugin", template: "base", timeoutMs: 1234, reuseLease: false, sandboxId: "sandbox-cached-1", remoteCwd: "/workspace" },
+          };
+        }
+        if (method === "environmentExecute") {
+          executedKeys.push(params.config.apiKey);
+          return { exitCode: 0, signal: null, timedOut: false, stdout: "", stderr: "" };
+        }
+        if (method === "environmentReleaseLease") return undefined;
+        throw new Error(`Unexpected plugin method: ${method}`);
+      }),
+      getWorker: vi.fn(() => ({ supportedMethods: ["environmentResumeLease", "environmentReleaseLease", "environmentDestroyLease"] })),
+    } as unknown as PluginWorkerManager;
+    const runtimeWithPlugin = environmentRuntimeService(db, { pluginWorkerManager: workerManager });
+    const acquired = await runtimeWithPlugin.acquireRunLease({
+      companyId,
+      environment,
+      issueId,
+      heartbeatRunId: runId,
+      persistedExecutionWorkspace: null,
+    });
+    const accessEventIds = async () =>
+      (await db.select({ id: secretAccessEvents.id }).from(secretAccessEvents).where(eq(secretAccessEvents.secretId, apiSecret.id)))
+        .map((row) => row.id);
+    const newAccessEvents = async (before: string[]) =>
+      (await db.select().from(secretAccessEvents).where(eq(secretAccessEvents.secretId, apiSecret.id)))
+        .filter((row) => !before.includes(row.id));
+    const execute = (env: Environment = environment) => runtimeWithPlugin.execute({
+      environment: env, lease: acquired.lease, command: "true", args: [], cwd: "/workspace", env: {},
+    });
+
+    const beforeCommands = await accessEventIds();
+    await Promise.all([execute(), execute()]);
+    for (let command = 0; command < 4; command++) await execute();
+    const commandEvents = await newAccessEvents(beforeCommands);
+    expect(commandEvents).toHaveLength(1);
+    expect(commandEvents[0]).toMatchObject({ consumerType: "environment", heartbeatRunId: runId, issueId, outcome: "success" });
+    expect(executedKeys).toEqual(Array(6).fill("first-provider-key"));
+
+    // A new secret version is served once the window has passed, not before.
+    await secretService(db).rotate(apiSecret.id, { value: "rotated-provider-key" });
+    const beforeRotation = await accessEventIds();
+    await execute();
+    expect(executedKeys.at(-1)).toBe("first-provider-key");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      vi.setSystemTime(Date.now() + 61_000);
+      await execute();
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(executedKeys.at(-1)).toBe("rotated-provider-key");
+    expect(await newAccessEvents(beforeRotation)).toHaveLength(1);
+
+    // A config change does not wait for the window.
+    const beforeConfigChange = await accessEventIds();
+    await execute({ ...environment, config: { ...providerConfig, timeoutMs: 4321 } });
+    expect(await newAccessEvents(beforeConfigChange)).toHaveLength(1);
+
+    expect(hasCachedPluginSandboxRuntimeConfig(acquired.lease.id)).toBe(true);
+    const released = await runtimeWithPlugin.releaseRunLeases(runId);
+    expect(released).toHaveLength(1);
+    expect(hasCachedPluginSandboxRuntimeConfig(acquired.lease.id)).toBe(false);
   });
 
   it("resolves persisted secret_ref binding objects in sandbox provider config at runtime", async () => {

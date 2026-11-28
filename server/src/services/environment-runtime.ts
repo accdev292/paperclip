@@ -1246,6 +1246,41 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
 }
 
 /**
+ * Provider configs of plugin sandbox leases, with their secrets resolved, for
+ * the per-command paths (execute and native file sync). Every command used to
+ * resolve the config again, and each resolution reads and decrypts the secret
+ * and writes a `secret_access_events` row: several per second for a whole run,
+ * because the sandbox bridge polls through commands. One resolution per lease
+ * now serves those commands for a short window.
+ *
+ * Bounds, because the values are decrypted secrets: the key is the lease and a
+ * hash of everything the resolution reads besides the secrets (company,
+ * environment, its config, the lease metadata, the provider), so a config change
+ * misses at once; a new secret version or a disabled one is seen within the
+ * TTL; a release, destroy or teardown of the lease drops its entry; and a timer
+ * drops it at the TTL even if the lease is never touched again. It is
+ * module-level because several runtime service instances serve one lease. Never
+ * log an entry or put it in an error.
+ */
+const PLUGIN_SANDBOX_RUNTIME_CONFIG_TTL_MS = 60_000;
+type CachedPluginSandboxRuntimeConfig = {
+  fingerprint: string;
+  expiresAt: number;
+  config: Promise<Record<string, unknown>>;
+};
+const pluginSandboxRuntimeConfigs = new Map<string, CachedPluginSandboxRuntimeConfig>();
+
+function forgetPluginSandboxRuntimeConfig(leaseId: string): void {
+  pluginSandboxRuntimeConfigs.delete(leaseId);
+}
+
+/** Test seam: whether a lease has a cached runtime config. Never exposes it. */
+export function hasCachedPluginSandboxRuntimeConfig(leaseId: string): boolean {
+  const entry = pluginSandboxRuntimeConfigs.get(leaseId);
+  return entry !== undefined && Date.now() < entry.expiresAt;
+}
+
+/**
  * Adapt the worker manager's duplex host session to the cross-layer channel. The
  * two shapes differ in the exit and stop members: the host session resolves the
  * exit one time from `wait()`, so the channel bridges it to a one-time `onExit`
@@ -1508,13 +1543,15 @@ function createSandboxEnvironmentDriver(
     lease: EnvironmentLease;
     provider: string;
   }): Promise<Record<string, unknown>> {
+    // Record each secret read against the lease's run and issue.
+    const accessAttribution = { issueId: input.lease.issueId, heartbeatRunId: input.lease.heartbeatRunId };
     const metadataConfig = sandboxConfigFromLeaseMetadataLoose(input.lease);
     if (metadataConfig && metadataConfig.provider === input.provider) {
       const parsed = await resolveEnvironmentDriverConfigForRuntime(db, input.lease.companyId, {
         id: input.environment.id,
         driver: "sandbox",
         config: sandboxConfigForLeaseMetadata(metadataConfig),
-      }, { readOnlyInspection: options.readOnlyInspection });
+      }, { readOnlyInspection: options.readOnlyInspection, accessAttribution });
       if (parsed.driver === "sandbox") {
         return dropInternalPluginSandboxConfigKeys(parsed.config as unknown as Record<string, unknown>);
       }
@@ -1526,7 +1563,7 @@ function createSandboxEnvironmentDriver(
           db,
           input.lease.companyId,
           input.environment,
-          { readOnlyInspection: options.readOnlyInspection },
+          { readOnlyInspection: options.readOnlyInspection, accessAttribution },
         );
         if (parsed.driver === "sandbox" && parsed.config.provider === input.provider) {
           return dropInternalPluginSandboxConfigKeys(parsed.config as unknown as Record<string, unknown>);
@@ -1543,6 +1580,46 @@ function createSandboxEnvironmentDriver(
       provider: input.provider,
       ...dropInternalPluginSandboxConfigKeys(input.lease.metadata),
     };
+  }
+
+  // The per-command paths share one resolution per lease (see
+  // `pluginSandboxRuntimeConfigs`). Lifecycle calls (acquire, realize, resume,
+  // capabilities, release, destroy, teardown) and read-only inspection keep
+  // resolving on their own.
+  async function resolveCachedPluginSandboxRuntimeConfig(input: {
+    environment: Pick<Environment, "id" | "driver" | "config">;
+    lease: EnvironmentLease;
+    provider: string;
+  }): Promise<Record<string, unknown>> {
+    if (options.readOnlyInspection) return await resolvePluginSandboxRuntimeConfig(input);
+    const fingerprint = createHash("sha256").update(stableStringify({
+      companyId: input.lease.companyId,
+      environmentId: input.environment.id,
+      environmentDriver: input.environment.driver,
+      environmentConfig: input.environment.config,
+      leaseMetadata: input.lease.metadata ?? null,
+      provider: input.provider,
+    })).digest("hex");
+    const now = Date.now();
+    let entry = pluginSandboxRuntimeConfigs.get(input.lease.id);
+    if (!entry || entry.fingerprint !== fingerprint || now >= entry.expiresAt) {
+      const created: CachedPluginSandboxRuntimeConfig = {
+        fingerprint,
+        expiresAt: now + PLUGIN_SANDBOX_RUNTIME_CONFIG_TTL_MS,
+        config: resolvePluginSandboxRuntimeConfig(input),
+      };
+      entry = created;
+      pluginSandboxRuntimeConfigs.set(input.lease.id, created);
+      setTimeout(() => {
+        if (pluginSandboxRuntimeConfigs.get(input.lease.id) === created) forgetPluginSandboxRuntimeConfig(input.lease.id);
+      }, PLUGIN_SANDBOX_RUNTIME_CONFIG_TTL_MS).unref();
+      // A failed resolution is never served again.
+      created.config.catch(() => {
+        if (pluginSandboxRuntimeConfigs.get(input.lease.id) === created) forgetPluginSandboxRuntimeConfig(input.lease.id);
+      });
+    }
+    // Each caller gets its own copy, so none can change what the others read.
+    return structuredClone(await entry.config);
   }
 
   async function cleanupObsoleteReusableSandboxLeases(input: {
@@ -1578,7 +1655,7 @@ function createSandboxEnvironmentDriver(
     if (!pluginId || !providerKey) {
       throw new Error("Sandbox lease is missing plugin/provider metadata for native file sync.");
     }
-    const config = await resolvePluginSandboxRuntimeConfig({
+    const config = await resolveCachedPluginSandboxRuntimeConfig({
       environment: input.environment,
       lease: input.lease,
       provider: providerKey,
@@ -2321,6 +2398,7 @@ function createSandboxEnvironmentDriver(
     },
 
     async retryPendingSandboxTeardown(input) {
+      forgetPluginSandboxRuntimeConfig(input.lease.id);
       const exportResume = hasStopOnlyCleanup(input.lease);
       if (!exportResume && await nativeWorkspaceExportPendingForLease(db, input.lease)) {
         throw new Error("Native workspace export is pending; destructive cleanup is forbidden.");
@@ -2663,7 +2741,7 @@ function createSandboxEnvironmentDriver(
         const pluginId = readString(input.lease.metadata?.pluginId);
         const providerKey = readString(input.lease.metadata?.provider);
         if (pluginId && providerKey) {
-          const config = await resolvePluginSandboxRuntimeConfig({
+          const config = await resolveCachedPluginSandboxRuntimeConfig({
             environment: input.environment,
             lease: input.lease,
             provider: providerKey,
@@ -2990,6 +3068,7 @@ function createSandboxEnvironmentDriver(
     if (input.resourceDisposition === "stop_and_retain") {
       throw new Error("Stop-only sandbox cleanup requires a durable stop intent.");
     }
+    forgetPluginSandboxRuntimeConfig(input.lease.id);
     const metadata = input.lease.metadata ?? {};
     const pluginId = readString(metadata.pluginId);
     const providerKey = readString(metadata.provider);
@@ -3062,6 +3141,7 @@ function createSandboxEnvironmentDriver(
     failureReason: string;
   }): Promise<EnvironmentLease | null> {
     if (await legacyShutdownWorkspaceResourceProtected(db, input.lease)) return null;
+    forgetPluginSandboxRuntimeConfig(input.lease.id);
     let cleanupStatus: "success" | "failed" = "success";
     let termination: ReturnType<typeof remoteTerminationReceipt>;
     const metadata = input.lease.metadata ?? {};
