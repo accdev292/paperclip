@@ -5,9 +5,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
+import express from "express";
+import request from "supertest";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { writePaperclipSkillSyncPreference } from "@paperclipai/adapter-utils/server-utils";
 import {
+  activityLog,
   agents,
   companies,
   companySkills,
@@ -23,7 +26,10 @@ import {
   issueDocuments,
   issues,
 } from "@paperclipai/db";
-import { feedbackService } from "../services/feedback.ts";
+import { FEEDBACK_SHARING_NOT_ALLOWED, feedbackService } from "../services/feedback.ts";
+import { errorHandler } from "../middleware/index.js";
+import { issueRoutes } from "../routes/issues.js";
+import type { StorageService } from "../storage/types.js";
 import { getRunLogStore } from "../services/run-log-store.js";
 import { ObjectJournalBusyError } from "../services/object-byte-journal.js";
 import {
@@ -58,6 +64,7 @@ describeEmbeddedPostgres("feedbackService.saveIssueVote", () => {
   }, 120_000);
 
   afterEach(async () => {
+    await db.delete(activityLog);
     await db.delete(feedbackExports);
     await db.delete(feedbackVotes);
     await db.delete(instanceSettings);
@@ -728,6 +735,10 @@ describeEmbeddedPostgres("feedbackService.saveIssueVote", () => {
       vote: "up",
       authorUserId: "user-1",
     });
+    // That first answer stored "not_allowed" for the instance; sharing the
+    // later vote takes the instance allowing it again.
+    await db.update(instanceSettings).set({ general: { feedbackDataSharingPreference: "allowed" } })
+      .where(eq(instanceSettings.singletonKey, "default"));
 
     await svc.saveIssueVote({
       issueId,
@@ -1253,5 +1264,112 @@ describeEmbeddedPostgres("feedbackService.saveIssueVote", () => {
     expect(traces[0]?.attemptCount).toBe(1);
     expect(traces[0]?.failureReason).toBe("Feedback export backend is not configured");
     expect(traces[0]?.exportedAt).toBeNull();
+  });
+
+  describe("the instance sharing preference", () => {
+    async function setSharingPreference(feedbackDataSharingPreference: "allowed" | "not_allowed" | "prompt") {
+      await db.insert(instanceSettings).values({ singletonKey: "default", general: { feedbackDataSharingPreference },
+        experimental: {} }).onConflictDoUpdate({ target: [instanceSettings.singletonKey],
+        set: { general: { feedbackDataSharingPreference } } });
+    }
+
+    function boardApp(companyId: string) {
+      const app = express();
+      app.use(express.json());
+      app.use((req, _res, next) => {
+        req.actor = { type: "board", userId: "user-1", companyIds: [companyId], isInstanceAdmin: true,
+          source: "local_implicit", memberships: [{ companyId, membershipRole: "owner", status: "active" }] };
+        next();
+      });
+      app.use("/api", issueRoutes(db, {} as StorageService));
+      app.use(errorHandler);
+      return app;
+    }
+
+    async function exportRows(companyId: string) {
+      return db.select({ status: feedbackExports.status, failureReason: feedbackExports.failureReason })
+        .from(feedbackExports).where(eq(feedbackExports.companyId, companyId));
+    }
+
+    it("keeps a vote local and sends nothing when the instance does not allow sharing, whatever the request asks", async () => {
+      const { companyId, issueId, commentId } = await seedIssueWithAgentComment();
+      await setSharingPreference("not_allowed");
+      const uploadTraceBundle = vi.fn().mockResolvedValue({ objectKey: "unused" });
+      const worker = feedbackService(db, { shareClient: { uploadTraceBundle } });
+
+      const res = await request(boardApp(companyId)).post(`/api/issues/${issueId}/feedback-votes`)
+        .send({ targetType: "issue_comment", targetId: commentId, vote: "up", allowSharing: true });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(201);
+      expect(res.body.sharedWithLabs).toBe(false);
+      expect(await exportRows(companyId)).toEqual([{ status: "local_only", failureReason: null }]);
+      expect(await worker.hasPendingFeedbackTraces()).toBe(false);
+      await worker.flushPendingFeedbackTraces();
+      expect(uploadTraceBundle).not.toHaveBeenCalled();
+      const company = await db.select().from(companies).where(eq(companies.id, companyId)).then((rows) => rows[0]);
+      expect(company?.feedbackDataSharingEnabled).toBe(false);
+    });
+
+    it("takes not_allowed from the operator default when nobody chose a preference", async () => {
+      vi.stubEnv("PAPERCLIP_SETTING_DEFAULTS", '{"feedbackDataSharingPreference":"not_allowed"}');
+      const { companyId, issueId, commentId } = await seedIssueWithAgentComment();
+
+      const result = await svc.saveIssueVote({ issueId, targetType: "issue_comment", targetId: commentId, vote: "up",
+        authorUserId: "user-1", allowSharing: true });
+
+      expect(result.sharingEnabled).toBe(false);
+      expect(result.persistedSharingPreference).toBeNull();
+      expect(await exportRows(companyId)).toEqual([{ status: "local_only", failureReason: null }]);
+    });
+
+    it("shares a consented vote under a hidden prompt without changing the hidden setting", async () => {
+      vi.stubEnv("PAPERCLIP_HIDDEN_SETTINGS", "instance.general.feedbackDataSharingPreference");
+      const { companyId, issueId, commentId } = await seedIssueWithAgentComment();
+
+      const result = await svc.saveIssueVote({ issueId, targetType: "issue_comment", targetId: commentId, vote: "up",
+        authorUserId: "user-1", allowSharing: true });
+
+      expect(result.sharingEnabled).toBe(true);
+      expect(result.persistedSharingPreference).toBeNull();
+      expect(await exportRows(companyId)).toEqual([{ status: "pending", failureReason: null }]);
+      const settings = await db.select().from(instanceSettings).then((rows) => rows[0]);
+      expect(settings?.general).not.toHaveProperty("feedbackDataSharingPreference");
+    });
+
+    it("withdraws queued and failed traces once sharing is turned off", async () => {
+      const { companyId, issueId, commentId } = await seedIssueWithAgentComment();
+      const uploadTraceBundle = vi.fn().mockRejectedValueOnce(new Error("backend down"));
+      const worker = feedbackService(db, { shareClient: { uploadTraceBundle } });
+      await worker.saveIssueVote({ issueId, targetType: "issue_comment", targetId: commentId, vote: "up",
+        authorUserId: "user-1", allowSharing: true });
+      await worker.flushPendingFeedbackTraces();
+      expect(await exportRows(companyId)).toEqual([{ status: "failed", failureReason: "backend down" }]);
+
+      await setSharingPreference("not_allowed");
+
+      expect(await worker.flushPendingFeedbackTraces()).toMatchObject({ attempted: 0, sent: 0, withdrawn: 1 });
+      expect(uploadTraceBundle).toHaveBeenCalledTimes(1);
+      expect(await exportRows(companyId)).toEqual([{ status: "local_only", failureReason: FEEDBACK_SHARING_NOT_ALLOWED }]);
+      expect(await worker.hasPendingFeedbackTraces()).toBe(false);
+    });
+
+    it("reads the preference again before each upload of a batch", async () => {
+      const first = await seedIssueWithAgentComment();
+      const second = await seedIssueWithAgentComment();
+      for (const seeded of [first, second]) {
+        await svc.saveIssueVote({ issueId: seeded.issueId, targetType: "issue_comment", targetId: seeded.commentId,
+          vote: "up", authorUserId: "user-1", allowSharing: true });
+      }
+      const uploadTraceBundle = vi.fn(async () => {
+        await setSharingPreference("not_allowed");
+        return { objectKey: "sent-before-the-change" };
+      });
+      const worker = feedbackService(db, { shareClient: { uploadTraceBundle } });
+
+      expect(await worker.flushPendingFeedbackTraces()).toMatchObject({ attempted: 1, sent: 1, withdrawn: 1 });
+      expect(uploadTraceBundle).toHaveBeenCalledTimes(1);
+      const statuses = [...await exportRows(first.companyId), ...await exportRows(second.companyId)].map((row) => row.status);
+      expect(statuses.sort()).toEqual(["local_only", "sent"]);
+    });
   });
 });

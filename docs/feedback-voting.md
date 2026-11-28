@@ -173,11 +173,17 @@ The first time you vote, a consent dialog asks:
 
 Your preference is saved per-company. You can change it any time via the feedback settings. Votes marked "keep local" are never queued for export.
 
+The server enforces the instance's effective **AI feedback sharing** preference (`feedbackDataSharingPreference`: the saved value, or the `PAPERCLIP_SETTING_DEFAULTS` default where nobody chose one), whatever the request asks:
+
+- **`not_allowed`** — every vote is stored `local_only`, even one sent with `allowSharing: true`. The export worker reads the preference again before each upload, so turning sharing off moves any `pending` or `failed` trace to `local_only` (with the reason in `failureReason`) and nothing queued is sent.
+- **`prompt`** — a vote is shared only when the board user casting it asks to (`allowSharing: true`). Agents cannot vote. The answer becomes the saved preference, unless the operator hides the setting (`instance.general.feedbackDataSharingPreference` in `PAPERCLIP_HIDDEN_SETTINGS`): then each vote decides only for itself.
+- **`allowed`** — a vote is shared when it asks to; the UI always does.
+
 ## Data lifecycle
 
 | Status | Meaning |
 |--------|---------|
-| `local_only` | Vote stored locally, not marked for sharing |
+| `local_only` | Vote stored locally, not marked for sharing, or withdrawn before upload because the instance does not allow sharing |
 | `pending` | Marked for sharing, saved locally, and waiting for the immediate upload attempt |
 | `sent` | Successfully transmitted |
 | `failed` | Transmission attempted but failed (for example the backend is unreachable or not configured); later flushes retry once a backend is available |
@@ -190,7 +196,7 @@ Votes you choose to share are sent to the Telemetry Backend immediately from the
 
 - App server responsibility: build the bundle, POST it to Telemetry Backend, update trace status
 - Telemetry Backend responsibility: authenticate the request, validate payload shape, compress/store the bundle, return the final object key
-- Retry behavior: failed uploads move to `failed` with an error message in `failureReason`, and the worker retries them on later ticks
+- Retry behavior: failed uploads move to `failed` with an error message in `failureReason`, and the worker retries them on later ticks while the instance allows sharing
 - Default endpoint: when no feedback export backend URL is configured, Paperclip falls back to `https://telemetry.paperclip.ing`
 - Important nuance: the uploaded object is a snapshot of the full bundle at vote time. If you fetch a local bundle later and the underlying adapter session file has continued to grow, the local regenerated bundle may be larger than the already-uploaded snapshot for that same trace.
 

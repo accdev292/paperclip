@@ -1,7 +1,7 @@
 import { notifyDeliveryWork, DELIVERY_QUEUES } from "./delivery-work-notifications.js";
 import { readFile, readdir } from "node:fs/promises";
 import path from "node:path";
-import { and, asc, desc, eq, getTableColumns, gte, isNull, lte, ne, or } from "drizzle-orm";
+import { and, asc, desc, eq, getTableColumns, gte, isNull, lte, ne, or, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import {
   agents,
@@ -51,6 +51,7 @@ import { getRunLogStore, isRunLogStoreType } from "./run-log-store.js";
 import { isObjectJournalBusyError } from "./object-byte-journal.js";
 import { recoverSettledNativeRunLog } from "./native-runtime/native-run-log-recovery.js";
 import { getOperatorSettingDefaults } from "./setting-defaults.js";
+import { getHiddenSettings } from "./settings-visibility.js";
 
 const FEEDBACK_SCHEMA_VERSION = "paperclip-feedback-envelope-v2";
 const FEEDBACK_BUNDLE_VERSION = "paperclip-feedback-bundle-v2";
@@ -69,6 +70,9 @@ const MAX_INSTRUCTION_FILES = 20;
 const MAX_TRACE_FILE_CHARS = 10_000_000;
 const DEFAULT_INSTANCE_SETTINGS_SINGLETON_KEY = "default";
 const FEEDBACK_EXPORT_BACKEND_NOT_CONFIGURED = "Feedback export backend is not configured";
+export const FEEDBACK_SHARING_NOT_ALLOWED =
+  "Feedback sharing is not allowed on this instance; the trace was kept local and not sent";
+const FEEDBACK_SHARING_PREFERENCE_SETTING_KEY = "instance.general.feedbackDataSharingPreference";
 
 type FeedbackTraceRow = typeof feedbackExports.$inferSelect & {
   issueIdentifier: string | null;
@@ -166,6 +170,22 @@ function normalizeInstanceGeneralSettings(raw: unknown) {
   const parsed = instanceGeneralSettingsSchema.strip().safeParse(raw ?? {});
   if (parsed.success) return parsed.data;
   return instanceGeneralSettingsSchema.parse({});
+}
+
+// The instance's effective general settings, as GET /instance/settings/general
+// resolves them: the stored value, or the PAPERCLIP_SETTING_DEFAULTS default
+// where nobody chose one.
+function effectiveInstanceGeneralSettings(raw: unknown) {
+  return applyOperatorGeneralDefaults(normalizeInstanceGeneralSettings(raw), getOperatorSettingDefaults());
+}
+
+async function readFeedbackSharingPreference(dbOrTx: Pick<Db, "select">) {
+  const row = await dbOrTx
+    .select({ general: instanceSettings.general })
+    .from(instanceSettings)
+    .where(eq(instanceSettings.singletonKey, DEFAULT_INSTANCE_SETTINGS_SINGLETON_KEY))
+    .then((rows) => rows[0] ?? null);
+  return effectiveInstanceGeneralSettings(row?.general).feedbackDataSharingPreference;
 }
 
 function buildIssuePath(identifier: string | null) {
@@ -1731,6 +1751,17 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
     return result;
   }
 
+  // With sharing not allowed, queued traces leave the export queue for good:
+  // nothing is sent, and the worker stops retrying them.
+  async function withdrawQueuedTraces(scope: SQL[], at: Date) {
+    const withdrawn = await db
+      .update(feedbackExports)
+      .set({ status: "local_only", destination: null, failureReason: FEEDBACK_SHARING_NOT_ALLOWED, updatedAt: at })
+      .where(and(or(eq(feedbackExports.status, "pending"), eq(feedbackExports.status, "failed")), ...scope))
+      .returning({ id: feedbackExports.id });
+    return withdrawn.length;
+  }
+
   return {
     listIssueVotesForUser: async (issueId: string, authorUserId: string) =>
       db
@@ -1819,6 +1850,14 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
     }) => serializeExportFlush(async () => {
       const shareClient = options.shareClient;
       input?.signal?.throwIfAborted();
+      const scope = [
+        ...(input?.companyId ? [eq(feedbackExports.companyId, input.companyId)] : []),
+        ...(input?.traceId ? [eq(feedbackExports.id, input.traceId)] : []),
+      ];
+      if (await readFeedbackSharingPreference(db) === "not_allowed") {
+        const withdrawn = await withdrawQueuedTraces(scope, input?.now ?? new Date());
+        return { attempted: 0, sent: 0, failed: 0, withdrawn };
+      }
       if (!shareClient) {
         const filters = [eq(feedbackExports.status, "pending")];
         if (input?.companyId) {
@@ -1856,6 +1895,7 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
           attempted: rows.length,
           sent: 0,
           failed: rows.length,
+          withdrawn: 0,
         };
       }
 
@@ -1885,10 +1925,16 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
       let attempted = 0;
       let sent = 0;
       let failed = 0;
+      let withdrawn = 0;
 
       for (const row of rows) {
         if (input?.signal?.aborted) break;
         const attemptAt = input?.now ?? new Date();
+        // Read again before every upload: turning sharing off stops the rest of the batch.
+        if (await readFeedbackSharingPreference(db) === "not_allowed") {
+          withdrawn += await withdrawQueuedTraces([eq(feedbackExports.id, row.id)], attemptAt);
+          continue;
+        }
         attempted += 1;
 
         try {
@@ -1926,6 +1972,7 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
         attempted,
         sent,
         failed,
+        withdrawn,
       };
     }),
 
@@ -1967,25 +2014,6 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
 
         const now = new Date();
         const normalizedReason = normalizeReason(input.vote, input.reason);
-        const sharedWithLabs = input.allowSharing === true;
-        let consentEnabledNow = false;
-        let consentVersion = existingCompany.feedbackDataSharingTermsVersion ?? null;
-        let persistedSharingPreference: "allowed" | "not_allowed" | null = null;
-
-        if (sharedWithLabs && !existingCompany.feedbackDataSharingEnabled) {
-          consentEnabledNow = true;
-          consentVersion = DEFAULT_FEEDBACK_DATA_SHARING_TERMS_VERSION;
-          await tx
-            .update(companies)
-            .set({
-              feedbackDataSharingEnabled: true,
-              feedbackDataSharingConsentAt: now,
-              feedbackDataSharingConsentByUserId: input.authorUserId,
-              feedbackDataSharingTermsVersion: consentVersion,
-              updatedAt: now,
-            })
-            .where(eq(companies.id, issue.companyId));
-        }
 
         const existingInstanceSettings = await tx
           .select({
@@ -2022,11 +2050,40 @@ export function feedbackService(db: Db, options: FeedbackServiceOptions = {}) {
         // Operator setting defaults apply to the effective value: when the
         // operator supplies a feedback-sharing default, the preference is no
         // longer "prompt", so a stray answer must not persist over it.
-        const currentGeneral = applyOperatorGeneralDefaults(
-          normalizeInstanceGeneralSettings(currentInstanceSettings?.general),
-          getOperatorSettingDefaults(),
-        );
-        if (currentInstanceSettings && currentGeneral.feedbackDataSharingPreference === "prompt") {
+        const currentGeneral = effectiveInstanceGeneralSettings(currentInstanceSettings?.general);
+        // The instance decides, not the request: with "not_allowed" a vote that
+        // asks to share is saved local only. Only board users reach this
+        // (POST /issues/:id/feedback-votes refuses agents), so under "prompt"
+        // allowSharing is a person's consent given in this request.
+        const sharedWithLabs =
+          input.allowSharing === true && currentGeneral.feedbackDataSharingPreference !== "not_allowed";
+        let consentEnabledNow = false;
+        let consentVersion = existingCompany.feedbackDataSharingTermsVersion ?? null;
+        let persistedSharingPreference: "allowed" | "not_allowed" | null = null;
+
+        if (sharedWithLabs && !existingCompany.feedbackDataSharingEnabled) {
+          consentEnabledNow = true;
+          consentVersion = DEFAULT_FEEDBACK_DATA_SHARING_TERMS_VERSION;
+          await tx
+            .update(companies)
+            .set({
+              feedbackDataSharingEnabled: true,
+              feedbackDataSharingConsentAt: now,
+              feedbackDataSharingConsentByUserId: input.authorUserId,
+              feedbackDataSharingTermsVersion: consentVersion,
+              updatedAt: now,
+            })
+            .where(eq(companies.id, issue.companyId));
+        }
+
+        // A vote answers the "prompt" for the instance unless the operator
+        // hides the setting (PAPERCLIP_HIDDEN_SETTINGS), which PATCH
+        // /instance/settings/general also refuses to change.
+        if (
+          currentInstanceSettings &&
+          currentGeneral.feedbackDataSharingPreference === "prompt" &&
+          !getHiddenSettings().has(FEEDBACK_SHARING_PREFERENCE_SETTING_KEY)
+        ) {
           const nextSharingPreference = sharedWithLabs ? "allowed" : "not_allowed";
           const currentGeneralRaw = asRecord(currentInstanceSettings.general) ?? {};
           await tx
