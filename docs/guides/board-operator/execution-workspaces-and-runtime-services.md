@@ -65,6 +65,16 @@ Heartbeat resolves a workspace for the run (code location and session continuity
 4. Heartbeat passes the resolved code workspace to the agent run.
 5. Heartbeat calls `ensureRuntimeServicesForRun` to start the workspace's `running`-desired runtime services, running the lazy runtime provision command first if one is configured and has not yet run (see "Lazy runtime provisioning" below).
 
+### A reused worktree catches up with its base
+
+When a run reuses an isolated `git_worktree` whose base is a remote-tracking ref (such as `origin/master`), Paperclip fetches the base and moves an unstarted worktree forward to it (`refreshUnstartedWorktreeToBase`, `server/src/services/workspace-runtime.ts`). A worktree is unstarted when its branch has no commits past the base and nothing tracked is changed, staged or not. The move is `git merge --ff-only --no-overwrite-ignore <base sha>`, with the repository's hooks off (`-c core.hooksPath=/dev/null`): the server moves the tree, so it runs none of the repository's hooks, such as `post-merge`:
+
+- Untracked and ignored files stay as they are and come along, so a scratch file or a log directory no longer keeps the worktree on an old base.
+- When one of them sits at a path the base now tracks, Git refuses the fast-forward and changes nothing: the worktree keeps its old base and the run reports that it is behind.
+- A worktree with task commits or tracked changes is never moved, and neither is an exact existing branch (`existingBranch`). Both report the drift instead.
+
+The move is recorded as a `worktree_prepare` workspace operation; a refused one is recorded as failed with Git's message, and the run goes ahead on the old base.
+
 ## Browser-reachable origins for OAuth QA
 
 A managed service that runs Paperclip itself needs one canonical origin for Better Auth and tool OAuth callbacks. Paperclip resolves that origin in this order:

@@ -1211,16 +1211,54 @@ describe("realizeExecutionWorkspace", () => {
     ]);
   });
 
-  it("does not reset a reused worktree with untracked changes when status.showUntrackedFiles=no", async () => {
+  it("fast-forwards an unstarted reused worktree past untracked files the base does not touch", async () => {
+    const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
+
+    const initial = await realizeWorktreeForTest(repoRoot, null);
+    await fs.mkdir(path.join(initial.cwd, "audit", "runs"), { recursive: true });
+    await fs.writeFile(path.join(initial.cwd, "audit", "runs", "run.log"), "local run log\n", "utf8");
+
+    const advancedHead = await advanceRemoteMaster(sourceRepo, remotePath, "auth-fix.txt");
+
+    const reused = await realizeWorktreeForTest(repoRoot, null);
+
+    expect(reused.created).toBe(false);
+    expect(reused.cwd).toBe(initial.cwd);
+    expect(await readGit(reused.cwd, ["rev-parse", "HEAD"])).toBe(advancedHead);
+    expect(reused.baseRefSha).toBe(advancedHead);
+    await expect(fs.readFile(path.join(reused.cwd, "auth-fix.txt"), "utf8")).resolves.toBe("auth-fix.txt\n");
+    await expect(fs.readFile(path.join(reused.cwd, "audit", "runs", "run.log"), "utf8")).resolves.toBe(
+      "local run log\n",
+    );
+    expect(reused.warnings).toEqual([]);
+  });
+
+  it("fast-forwards a reused worktree without running the repository's post-merge hook", async () => {
+    const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
+
+    const initial = await realizeWorktreeForTest(repoRoot, null);
+    const hooksDir = path.resolve(initial.cwd, await readGit(initial.cwd, ["rev-parse", "--git-path", "hooks"]));
+    const marker = path.join(path.dirname(repoRoot), "post-merge-ran");
+    await fs.mkdir(hooksDir, { recursive: true });
+    await fs.writeFile(path.join(hooksDir, "post-merge"), `#!/bin/sh\ntouch "${marker}"\n`, { mode: 0o755 });
+
+    const advancedHead = await advanceRemoteMaster(sourceRepo, remotePath, "auth-fix.txt");
+
+    const reused = await realizeWorktreeForTest(repoRoot, null);
+
+    expect(await readGit(reused.cwd, ["rev-parse", "HEAD"])).toBe(advancedHead);
+    await expect(fs.access(marker)).rejects.toThrow();
+  });
+
+  it("does not fast-forward over an untracked file at a path the base adds, even when status.showUntrackedFiles=no", async () => {
     const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
 
     const initial = await realizeWorktreeForTest(repoRoot, null);
     const initialHead = await readGit(initial.cwd, ["rev-parse", "HEAD"]);
-    // Without `--untracked-files=all`, this config hides untracked files from
-    // `git status --porcelain`, which would let the clean-tree guard pass and a
-    // `reset --hard` destroy the scratch file below.
+    // This config hides untracked files from `git status`; the fast-forward's
+    // own check reads the working tree and must still refuse.
     await readGit(initial.cwd, ["config", "status.showUntrackedFiles", "no"]);
-    await fs.writeFile(path.join(initial.cwd, "scratch.txt"), "uncommitted scratch\n", "utf8");
+    await fs.writeFile(path.join(initial.cwd, "auth-fix.txt"), "uncommitted local version\n", "utf8");
 
     await advanceRemoteMaster(sourceRepo, remotePath, "auth-fix.txt");
 
@@ -1228,9 +1266,54 @@ describe("realizeExecutionWorkspace", () => {
 
     expect(reused.created).toBe(false);
     expect(await readGit(reused.cwd, ["rev-parse", "HEAD"])).toBe(initialHead);
-    await expect(fs.readFile(path.join(reused.cwd, "scratch.txt"), "utf8")).resolves.toBe(
-      "uncommitted scratch\n",
+    await expect(fs.readFile(path.join(reused.cwd, "auth-fix.txt"), "utf8")).resolves.toBe(
+      "uncommitted local version\n",
     );
+    expect(reused.warnings).toEqual([
+      expect.stringContaining("is behind origin/master by 1 commit"),
+    ]);
+  });
+
+  it("does not fast-forward over an ignored file at a path the base starts tracking", async () => {
+    const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
+    await fs.writeFile(path.join(sourceRepo, ".gitignore"), "local.env\n", "utf8");
+    await runGit(sourceRepo, ["add", ".gitignore"]);
+    await runGit(sourceRepo, ["commit", "-m", "Ignore local.env"]);
+    await runGit(sourceRepo, ["push", remotePath, "master"]);
+
+    const initial = await realizeWorktreeForTest(repoRoot, null);
+    const initialHead = await readGit(initial.cwd, ["rev-parse", "HEAD"]);
+    await fs.writeFile(path.join(initial.cwd, "local.env"), "LOCAL_ONLY=1\n", "utf8");
+
+    await fs.writeFile(path.join(sourceRepo, "local.env"), "SHARED=1\n", "utf8");
+    await runGit(sourceRepo, ["add", "-f", "local.env"]);
+    await runGit(sourceRepo, ["commit", "-m", "Track local.env"]);
+    await runGit(sourceRepo, ["push", remotePath, "master"]);
+
+    const reused = await realizeWorktreeForTest(repoRoot, null);
+
+    expect(reused.created).toBe(false);
+    expect(await readGit(reused.cwd, ["rev-parse", "HEAD"])).toBe(initialHead);
+    await expect(fs.readFile(path.join(reused.cwd, "local.env"), "utf8")).resolves.toBe("LOCAL_ONLY=1\n");
+    expect(reused.warnings).toEqual([
+      expect.stringContaining("is behind origin/master by 1 commit"),
+    ]);
+  });
+
+  it("does not fast-forward a reused worktree with tracked changes", async () => {
+    const { sourceRepo, remotePath, repoRoot } = await createClonedRepoWithRemote();
+
+    const initial = await realizeWorktreeForTest(repoRoot, null);
+    const initialHead = await readGit(initial.cwd, ["rev-parse", "HEAD"]);
+    await fs.writeFile(path.join(initial.cwd, "README.md"), "edited by the task\n", "utf8");
+
+    await advanceRemoteMaster(sourceRepo, remotePath, "auth-fix.txt");
+
+    const reused = await realizeWorktreeForTest(repoRoot, null);
+
+    expect(reused.created).toBe(false);
+    expect(await readGit(reused.cwd, ["rev-parse", "HEAD"])).toBe(initialHead);
+    await expect(fs.readFile(path.join(reused.cwd, "README.md"), "utf8")).resolves.toBe("edited by the task\n");
     expect(reused.warnings).toEqual([
       expect.stringContaining("is behind origin/master by 1 commit"),
     ]);

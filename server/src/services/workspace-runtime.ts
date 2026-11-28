@@ -2647,9 +2647,12 @@ async function resolveAuthoritativeBaseRef(
 }
 
 // Auto-refresh a reused worktree to the latest base only when it is provably
-// unstarted: no task commits past the base and a clean tree (including untracked
-// files). This pulls an idle worktree forward to the freshest `origin/master`
-// after a long planning phase without ever destroying in-progress work. Only
+// unstarted: no task commits past the base and no tracked changes. This pulls an
+// idle worktree forward to the freshest `origin/master` after a long planning
+// phase without ever destroying in-progress work. Untracked files (a scratch
+// file, a log directory) stay where they are and move forward with the tree;
+// one at a path the base now tracks makes Git refuse the fast-forward, and the
+// worktree stays where it was with the usual drift warning. Only
 // remote-tracking bases are eligible; local-only bases keep warn-only drift.
 async function refreshUnstartedWorktreeToBase(input: {
   repoRoot: string;
@@ -2680,11 +2683,10 @@ async function refreshUnstartedWorktreeToBase(input: {
     return { refreshed: false, baseRefSha: null };
   }
 
-  // Force `--untracked-files=all` so untracked files are counted regardless of a
-  // local `status.showUntrackedFiles=no`; otherwise the clean-tree guard could
-  // pass and the `reset --hard` below would destroy untracked work.
+  // Tracked changes (staged or not) are task work: never move the tree under
+  // them. Untracked files are left to the fast-forward below.
   const status = await runExpensiveGitStatus({
-    args: ["status", "--porcelain", "--untracked-files=all"],
+    args: ["status", "--porcelain", "--untracked-files=no"],
     cwd: input.worktreePath,
     operation: "workspace_runtime.base_refresh_clean_guard",
     fairnessKeys: [
@@ -2695,22 +2697,35 @@ async function refreshUnstartedWorktreeToBase(input: {
     return { refreshed: false, baseRefSha: null };
   }
 
-  await recordGitOperation(input.recorder, {
-    phase: "worktree_prepare",
-    args: ["reset", "--hard", input.currentBaseRefSha],
-    cwd: input.worktreePath,
-    metadata: {
-      repoRoot: input.repoRoot,
-      worktreePath: input.worktreePath,
-      branchName: input.branchName,
-      baseRef: input.baseRef,
-      previousHeadSha: headSha,
-      baseRefSha: input.currentBaseRefSha,
-      refreshedUnstartedWorktree: true,
-    },
-    successMessage: `Refreshed unstarted git worktree at ${input.worktreePath} to ${input.baseRef} (${formatShortSha(input.currentBaseRefSha)})\n`,
-    failureLabel: `git reset --hard ${input.currentBaseRefSha}`,
-  });
+  // No commits past the base, so HEAD is an ancestor of it and a fast-forward is
+  // always possible. Unlike `reset --hard`, Git checks the whole tree before
+  // writing and refuses, changing nothing, when an untracked file sits at a
+  // path the base tracks. `--no-overwrite-ignore` extends that to ignored files
+  // (such as a local `.env`), which a merge otherwise overwrites silently.
+  // Git runs the repository's hooks on this move: `post-merge`, besides the
+  // `reference-transaction` and `post-index-change` hooks that `reset --hard`
+  // ran too. The host moves this tree, so the move runs none of them, as in
+  // Paperclip's own maintenance git calls.
+  try {
+    await recordGitOperation(input.recorder, {
+      phase: "worktree_prepare",
+      args: ["-c", `core.hooksPath=${os.devNull}`, "merge", "--ff-only", "--no-overwrite-ignore", input.currentBaseRefSha],
+      cwd: input.worktreePath,
+      metadata: {
+        repoRoot: input.repoRoot,
+        worktreePath: input.worktreePath,
+        branchName: input.branchName,
+        baseRef: input.baseRef,
+        previousHeadSha: headSha,
+        baseRefSha: input.currentBaseRefSha,
+        refreshedUnstartedWorktree: true,
+      },
+      successMessage: `Refreshed unstarted git worktree at ${input.worktreePath} to ${input.baseRef} (${formatShortSha(input.currentBaseRefSha)})\n`,
+      failureLabel: `git merge --ff-only ${input.currentBaseRefSha}`,
+    });
+  } catch {
+    return { refreshed: false, baseRefSha: null };
+  }
 
   return { refreshed: true, baseRefSha: input.currentBaseRefSha };
 }
