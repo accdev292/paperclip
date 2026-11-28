@@ -57,6 +57,7 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
     if (run.runtimeMode === "legacy" && !run.processPid && !run.processGroupId &&
         (run.resultJson?.executionCancellation as Record<string, unknown> | undefined)?.state !== "acknowledged" &&
         !(run.executionStage === "settled" && !await runUsedConversationAdapter(db, run)) &&
+        !legacyRunNeverDispatched(run) &&
         !await isCancelledNativeStartup(db, run, coordinators.find(row => row.runId === run.id))) return false;
   }
   // Release an expired owner only after its cancelled execution has stop proof.
@@ -71,4 +72,15 @@ export async function agentExecutionsHaveStopped(db: Db, agentIds: string[]) {
     if (!cleared) return false;
   }
   return true;
+}
+
+/** A legacy controller commits "dispatching" in the same lease renewal that
+ * admits the adapter (`renewLegacyControllerLease`), and only a running run
+ * under its own unexpired lease can renew. A terminal run that is still
+ * "preparing" under a controller lease, with no process identity, never
+ * dispatched its adapter. Without a controller lease the stage was not kept,
+ * so it proves nothing. The caller has already checked that the lease ended. */
+function legacyRunNeverDispatched(run: typeof heartbeatRuns.$inferSelect) {
+  return run.runtimeMode === "legacy" && run.executionStage === "preparing" && Boolean(run.controllerBootId) &&
+    !run.processPid && !run.processGroupId && !run.processStartedAt;
 }

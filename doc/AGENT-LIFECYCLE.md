@@ -67,6 +67,28 @@ catalog. Authentication failures, unavailable models, and probe timeouts still
 prevent readiness. Without an explicit local working directory, the native
 probe uses a temporary empty directory instead of the server's checkout.
 
+## Stop proof
+
+`pausing`, `terminating`, and `cleaning_up` complete only after every execution
+of the agent has stopped (`services/agent-execution-stop.ts`). The host step
+cancels live runs and releases their environment leases. It then checks every
+run and lease of the agent, of any age:
+
+- each run is terminal and its controller lease has ended;
+- each environment lease is released with successful cleanup;
+- a recorded process or process group is gone;
+- a cancelled remote run has a provider termination receipt on every lease;
+- a cancelled native run without a recorded process has a local stop receipt
+  or a verified cancelled startup;
+- a cancelled legacy run without a recorded process has an acknowledged
+  cancellation, a settled cleanup, or never dispatched its adapter.
+
+A legacy run never dispatched its adapter when it is still in the `preparing`
+stage under a controller lease and has no process identity. The controller
+records `dispatching` in the same lease renewal that admits the adapter, and a
+terminal run cannot renew. A run without a controller lease did not keep its
+stage, so its stage proves nothing.
+
 ## Commands and transactions
 
 `requestHire` writes the agent record before preparation starts.
