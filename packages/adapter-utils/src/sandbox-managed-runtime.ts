@@ -45,6 +45,7 @@ import {
   disposeDirectorySnapshot,
   selectDirectorySnapshot,
   mergeDirectoryWithBaseline,
+  WORKSPACE_COPY_BACK_LOCK_WAIT_MS,
   type DirectorySnapshot,
 } from "./workspace-restore-merge.js";
 import {
@@ -2321,6 +2322,7 @@ export async function prepareSandboxManagedRuntime(input: {
                       sourceDir: extractedDir,
                       ...(checkpointSnapshot ? { snapshots: { source: checkpointSnapshot } } : {}),
                       targetDir: input.workspaceLocalDir,
+                      lockWaitMs: WORKSPACE_COPY_BACK_LOCK_WAIT_MS,
                       // Runs under the merge lock, before the first host write.
                       beforeApply: async () => {
                         markHostWriteStarted();

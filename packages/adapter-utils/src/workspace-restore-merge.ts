@@ -238,6 +238,18 @@ function directorySnapshotsMatch(left: DirectorySnapshot, right: DirectorySnapsh
 }
 
 const LOCK_WAIT_MS = 30_000;
+/**
+ * How long a workspace copy-back (sandbox or SSH) waits for another writer of
+ * the same target. The SQLite lock is released when its holder exits or
+ * crashes, so a busy lock is a live writer, usually another run's copy-back,
+ * whose merge scans and rewrites the whole workspace. Giving up fails the
+ * copy-back and, after its retries (each a fresh export), holds the sandbox for
+ * board repair, so 30 seconds is far too little. It is bounded like a
+ * `git worktree add` holding its repository's queue (`worktreeCreateLimits` in
+ * the server's workspace runtime), which does comparable work: a hung but live
+ * holder must not hold every other copy-back forever.
+ */
+export const WORKSPACE_COPY_BACK_LOCK_WAIT_MS = 10 * 60_000;
 const LOCK_DIAGNOSTIC_READ_TIMEOUT_MS = 100;
 const activeDirectoryMergeLocks = new Set<string>();
 const MAX_LOCK_DIAGNOSTIC_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -537,8 +549,10 @@ export async function withDirectoryMergeLock<T>(
   fn: (canonicalTargetDir: string) => Promise<T>,
   env: NodeJS.ProcessEnv = process.env,
   diagnosticOperation?: DirectoryMergeLockOperation,
-  // Test seam only: overrides how long acquisition waits before it reports a
-  // timeout. Production callers must omit this and keep the real budget.
+  // How long acquisition waits before it reports a timeout. Callers keep the
+  // 30-second default; only workspace copy-backs pass
+  // WORKSPACE_COPY_BACK_LOCK_WAIT_MS (through mergeDirectoryWithBaseline).
+  // Tests may shorten it.
   waitMs: number = LOCK_WAIT_MS,
 ): Promise<T> {
   // Canonicalize before we hash or lock: a retargeted symlink must not let the
@@ -764,6 +778,10 @@ export async function mergeDirectoryWithBaseline(input: {
   /** Caller holds the target's writer lock and validated an immutable sparse
    * source. Unchanged entries need no payload and are never copied. */
   snapshots?: { source: DirectorySnapshot; current?: DirectorySnapshot };
+  /** How long to wait for the target's writer lock. Omitted, the 30-second
+   * default. Workspace copy-backs pass WORKSPACE_COPY_BACK_LOCK_WAIT_MS; a
+   * caller inside a database transaction must not. */
+  lockWaitMs?: number;
 }): Promise<void> {
   const capture = input.workspaceSnapshotIsolation === "worker" ? captureDirectorySnapshotOffThread : captureDirectorySnapshot;
   const options = { exclude: input.baseline.exclude, ignoredPaths: input.baseline.ignoredPaths, diskBacked: true };
@@ -801,7 +819,7 @@ export async function mergeDirectoryWithBaseline(input: {
         }
         await input.afterApply?.();
       } finally { await disposeDirectorySnapshot(current); }
-    });
+    }, undefined, undefined, input.lockWaitMs);
   } finally { await disposeDirectorySnapshot(source); }
 }
 

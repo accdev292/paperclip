@@ -4186,6 +4186,103 @@ describe("sandbox git-bundle export transport", () => {
     expect(directoryTransfers).toBe(3);
   });
 
+  // Another copy-back holds the host workspace's merge lock. Only Date is faked:
+  // the lock keeps polling on real timers while the wall clock jumps, so minutes
+  // of waiting take a second of real time.
+  async function prepareLockContention(prefix: string) {
+    const { localWorkspaceDir, remoteWorkspaceDir } = await setupGitBackedWorkspace(prefix);
+    vi.stubEnv("PAPERCLIP_HOME", path.join(path.dirname(localWorkspaceDir), "paperclip-home"));
+    vi.stubEnv("PAPERCLIP_INSTANCE_ID", "lock-wait");
+    const client = makeTransportClient(true, { syncOutOperations: [], readFilePaths: [] });
+    const prepared = await prepareSandboxManagedRuntime({
+      ...sandboxRuntimeInput(gitSpec(remoteWorkspaceDir), "test-adapter", client, localWorkspaceDir),
+      workspaceRestoreRetryDelaysMs: [0, 0],
+    });
+    await commitInSandbox(remoteWorkspaceDir);
+    const counts = { directoryTransfers: 0, merges: 0, mergeWallClockMs: [] as number[] };
+    const syncOut = client.syncOut!;
+    client.syncOut = async (operations) => {
+      if (operations.some((operation) => operation.files.some((file) => file.kind === "directory"))) counts.directoryTransfers++;
+      return syncOut(operations);
+    };
+    const merge = restoreMerge.mergeDirectoryWithBaseline;
+    vi.spyOn(restoreMerge, "mergeDirectoryWithBaseline").mockImplementation(async (input) => {
+      counts.merges++;
+      const startedAt = Date.now();
+      try {
+        return await merge(input);
+      } finally {
+        counts.mergeWallClockMs.push(Date.now() - startedAt);
+      }
+    });
+    let releaseHolder!: () => void;
+    const holderAcquired = new Promise<void>((acquired) => {
+      void restoreMerge.withDirectoryMergeLock(localWorkspaceDir, () => new Promise<void>((release) => {
+        releaseHolder = release;
+        acquired();
+      }));
+    });
+    await holderAcquired;
+    return { localWorkspaceDir, prepared, counts, releaseHolder: () => releaseHolder() };
+  }
+
+  const realDelay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it("waits for a live holder of the workspace merge lock past 30 seconds instead of retrying", async () => {
+    const { localWorkspaceDir, prepared, counts, releaseHolder } = await prepareLockContention("paperclip-restore-lock-wait-");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let settled = false;
+      const restore = prepared.restoreWorkspace().finally(() => { settled = true; });
+      while (counts.merges === 0 && !settled) await realDelay(10);
+      // Five minutes of wall clock in 5-second steps, well past the 30-second
+      // default and inside the copy-back limit.
+      for (let step = 0; step < 60; step++) {
+        await realDelay(25);
+        vi.setSystemTime(Date.now() + 5_000);
+      }
+      expect(settled).toBe(false);
+      releaseHolder();
+      await restore;
+    } finally {
+      releaseHolder();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
+    expect(counts.directoryTransfers).toBe(1);
+    expect(counts.merges).toBe(1);
+    expect(await git(localWorkspaceDir, ["log", "-1", "--pretty=%s"])).toBe("sandbox update");
+    await expect(readFile(path.join(localWorkspaceDir, "remote-only.txt"), "utf8")).resolves.toBe("from sandbox\n");
+  });
+
+  it("still gives up on a holder that keeps the workspace merge lock past the copy-back limit", async () => {
+    const { prepared, counts, releaseHolder } = await prepareLockContention("paperclip-restore-lock-limit-");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      let settled = false;
+      const restore = prepared.restoreWorkspace().finally(() => { settled = true; });
+      restore.catch(() => undefined);
+      for (let step = 0; step < 2_000 && !settled; step++) {
+        await realDelay(10);
+        vi.setSystemTime(Date.now() + 60_000);
+      }
+      const thrown = await restore.then(() => undefined, (error: unknown) => error);
+      expect((thrown as NodeJS.ErrnoException | undefined)?.code).toBe(restoreMerge.WORKSPACE_RESTORE_LOCK_TIMEOUT_CODE);
+      // Each of the three attempts waited out the whole copy-back limit.
+      expect(counts.merges).toBe(3);
+      expect(counts.mergeWallClockMs).toHaveLength(3);
+      for (const waited of counts.mergeWallClockMs) {
+        expect(waited).toBeGreaterThanOrEqual(10 * 60_000);
+      }
+    } finally {
+      releaseHolder();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+      vi.restoreAllMocks();
+    }
+  });
+
   it.each([
     ["an unsafe archive", Object.assign(new Error("unsafe"), { code: "WORKSPACE_RESTORE_UNSAFE_ARCHIVE" }), "directory_merge"],
     ["a permission failure", Object.assign(new Error("denied"), { code: "EACCES" }), "directory_merge"],

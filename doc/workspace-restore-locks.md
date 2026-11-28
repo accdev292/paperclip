@@ -8,10 +8,20 @@ locking. Network filesystems that do not provide that locking are not supported.
 
 Each target has a permanent `<hash>.lock.sqlite` file. An open SQLite
 `BEGIN IMMEDIATE` transaction holds its reserved file lock for the entire write
-operation. Contenders retry without blocking the Node event loop, up to the
-existing 30-second limit. Closing the connection releases the lock; the operating
+operation. Contenders retry without blocking the Node event loop, up to 30
+seconds. Closing the connection releases the lock; the operating
 system also releases it when the process exits or crashes. Independent targets
 use different files and can proceed concurrently.
+
+A workspace copy-back from a sandbox or an SSH host waits up to 10 minutes
+instead (`WORKSPACE_COPY_BACK_LOCK_WAIT_MS`). Because the operating system
+releases the lock of a dead process, a busy lock means a live writer, usually
+another run's copy-back of the same workspace, whose merge scans and rewrites
+the whole tree. Timing out fails the copy-back, which then retries with a fresh
+export and finally holds the sandbox for repair (below), so the copy-back waits
+for it. The limit still stops a hung holder from blocking every other copy-back
+forever. Every other caller keeps 30 seconds, including agent-file collection
+and agent instruction-file saves, which wait inside a database transaction.
 
 This uses the same built-in `node:sqlite` dependency as workspace manifests.
 See [SQLite file locking](https://www.sqlite.org/lockingv3.html) for the reserved
