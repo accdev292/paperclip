@@ -811,6 +811,15 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
         companyId, runId: sourceRun.id, actorId, reason: "queued_comment_interrupt",
       } });
     }
+    // Only try while the task can take the saved input. Admission's state
+    // guard refuses any other state with a new skipped receipt and leaves this
+    // queue parked, so every scheduler pass over a cancelled task (or one handed
+    // to another agent) wrote one more receipt, without end. The queue stays
+    // parked as it is: restoring or reopening the task makes it deliverable.
+    const deliverableStatuses = ["todo", "in_progress", "in_review", "blocked", ...(interrupted ? ["done"] : [])];
+    const [task] = await db.select({ status: issues.status, assigneeAgentId: issues.assigneeAgentId }).from(issues)
+      .where(and(eq(issues.companyId, companyId), eq(issues.id, issueId)));
+    if (!task || !deliverableStatuses.includes(task.status) || task.assigneeAgentId !== wake.agentId) return;
     const deliveryPayload = response ? { ...payload } : withQueuedCommentIdsInWakePayload(payload, commentIds);
     delete deliveryPayload.queuedCommentInterrupt;
     await enqueueWakeup(wake.agentId, {
@@ -823,8 +832,7 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
           }, commentIds),
       requestedByActorType: "user", requestedByActorId: actorId,
       ...(interrupted ? { queuedCommentInterruptId: queueId } : { queuedCommentRequestId: queueId }),
-      issueStateGuard: { assigneeAgentId: wake.agentId,
-        statuses: ["todo", "in_progress", "in_review", "blocked", ...(interrupted ? ["done"] : [])] },
+      issueStateGuard: { assigneeAgentId: wake.agentId, statuses: deliverableStatuses },
       idempotencyKey: `queued-comment-${interrupted ? "interrupt" : "delivery"}:${queueId}`,
     }, queueId);
   }

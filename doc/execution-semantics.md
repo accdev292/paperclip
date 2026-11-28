@@ -3721,6 +3721,13 @@ comments already delivered to the failed run. A plain operator Stop still
 requires a new user action. The successor guard is scoped to the same agent so
 another agent's review participation keeps its independent recovery path.
 
+The scheduler tries that delivery only while the task can take the saved
+input: an open status (also `done` for an Interrupt) and the same assignee. A
+cancelled task, a done one, or one handed to another agent keeps the queue
+saved as it is, without an attempt or a skipped receipt on every pass.
+Restoring or reopening the task makes it deliverable again; while the task
+keeps its assignee, the queue's author can also discard it.
+
 Agent Chat `/new` can clear provider context without launching a provider. It
 cannot certify that an older native provider stopped. Native execution recovery
 records remain eligible across that boundary, so the next message must still
