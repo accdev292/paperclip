@@ -4,9 +4,9 @@ import os from "node:os";
 import path from "node:path";
 import express from "express";
 import request from "supertest";
-import { and, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { describe, expect, it } from "vitest";
-import { agents, agentApiKeys, authUsers, companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
+import { agents, agentApiKeys, agentConfigRevisions, authUsers, companies, companyMemberships, createDb, principalPermissionGrants } from "@paperclipai/db";
 import { actorMiddleware } from "../middleware/auth.js";
 import { errorHandler } from "../middleware/error-handler.js";
 import { agentRoutes } from "../routes/agents.js";
@@ -89,6 +89,88 @@ const support = await getEmbeddedPostgresTestSupport();
       expect(humanRevoked.status).toBe(403);
       expect(humanRevoked.body.code).toBe("RESPONSIBLE_USER_UNAUTHORIZED");
       expect(await fs.readFile(path.join(root, "AGENTS.md"), "utf8")).toBe("Peer operating instructions");
+    } finally {
+      if (previousHome === undefined) delete process.env.PAPERCLIP_HOME;
+      else process.env.PAPERCLIP_HOME = previousHome;
+      await database.cleanup();
+      await fs.rm(home, { recursive: true, force: true });
+    }
+  }, 120_000);
+});
+
+(support.supported ? describe : describe.skip)("agent configuration rollback by a configuring agent", () => {
+  it("restores a claude_local peer revision that keeps its instructions and launcher, and refuses one that changes them", async () => {
+    const database = await startEmbeddedPostgresTestDatabase("agent-config-rollback-");
+    const db = createDb(database.connectionString);
+    const previousHome = process.env.PAPERCLIP_HOME;
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), "agent-config-rollback-home-"));
+    process.env.PAPERCLIP_HOME = home;
+    try {
+      const companyId = randomUUID(), actorId = randomUUID(), targetId = randomUUID(), userId = randomUUID();
+      const token = randomUUID();
+      const root = resolveManagedInstructionsRoot({ id: targetId, companyId, name: "Target", adapterConfig: {} });
+      await fs.mkdir(root, { recursive: true });
+      await fs.writeFile(path.join(root, "AGENTS.md"), "Peer operating instructions");
+      const launcher = "/opt/agent-launcher/bin/claude";
+      // The adapter configuration keys of a real claude_local agent with its own launcher.
+      const adapterConfig = {
+        engine: "cli", command: launcher, extraArgs: ["--setting-sources", "user,project"],
+        env: { TZ: { type: "plain", value: "UTC" } }, model: "claude-sonnet-4-6", effort: "high",
+        timeoutSec: 3600, graceSec: 20, dangerouslySkipPermissions: true, paperclipSkillSync: { desiredSkills: [] },
+        instructionsBundleMode: "managed", instructionsRootPath: root, instructionsEntryFile: "AGENTS.md",
+        instructionsFilePath: path.join(root, "AGENTS.md"),
+      };
+      await db.insert(companies).values({ id: companyId, name: "Config rollback", issuePrefix: "CRR" });
+      await db.insert(authUsers).values({ id: userId, name: "Rollback owner", email: `${userId}@example.test`, createdAt: new Date(), updatedAt: new Date() });
+      await db.insert(agents).values([
+        { id: actorId, companyId, name: "Configurer" },
+        { id: targetId, companyId, name: "Target", adapterType: "claude_local", adapterConfig },
+      ]);
+      await db.insert(companyMemberships).values([
+        { companyId, principalType: "user", principalId: userId, membershipRole: "operator" },
+        { companyId, principalType: "agent", principalId: actorId, membershipRole: "member" },
+      ]);
+      await db.insert(principalPermissionGrants).values([
+        { companyId, principalType: "agent", principalId: actorId, permissionKey: "agents:configure" },
+        { companyId, principalType: "user", principalId: userId, permissionKey: "agents:configure" },
+      ]);
+      await db.insert(agentApiKeys).values({ companyId, agentId: actorId, name: "Configurer", responsibleUserId: userId,
+        keyHash: createHash("sha256").update(token).digest("hex") });
+      const app = express();
+      app.use(express.json());
+      app.use(actorMiddleware(db, { deploymentMode: "authenticated" }));
+      app.use("/api", agentRoutes(db));
+      app.use(errorHandler);
+      const readTarget = async () => (await db.select().from(agents).where(eq(agents.id, targetId)))[0]!;
+      const setModel = (model: string) => request(app).patch(`/api/agents/${targetId}`)
+        .set("Authorization", `Bearer ${token}`).send({ adapterConfig: { model } });
+      const rollback = (revisionId: string) => request(app).post(`/api/agents/${targetId}/config-revisions/${revisionId}/rollback`)
+        .set("Authorization", `Bearer ${token}`).send({});
+
+      for (const model of ["claude-opus-4-7", "claude-haiku-4-5"]) {
+        const patched = await setModel(model);
+        expect(patched.status, JSON.stringify(patched.body)).toBe(200);
+      }
+      const [previous, latest] = await db.select().from(agentConfigRevisions)
+        .where(eq(agentConfigRevisions.agentId, targetId)).orderBy(asc(agentConfigRevisions.createdAt));
+      expect(latest).toBeDefined();
+
+      const restored = await rollback(previous!.id);
+      expect(restored.status, JSON.stringify(restored.body)).toBe(200);
+      const afterRollback = await readTarget();
+      expect(afterRollback.adapterConfig).toEqual({ ...adapterConfig, model: "claude-opus-4-7" });
+
+      // A revision an operator saved with another launcher or another instructions root.
+      const snapshot = previous!.afterConfig as { adapterConfig: Record<string, unknown> };
+      for (const change of [{ command: "/tmp/untrusted" }, { instructionsRootPath: "/etc", instructionsFilePath: "/etc/AGENTS.md" }]) {
+        const [revision] = await db.insert(agentConfigRevisions).values({
+          companyId, agentId: targetId, createdByUserId: userId, source: "patch", changedKeys: ["adapterConfig"],
+          beforeConfig: snapshot, afterConfig: { ...snapshot, adapterConfig: { ...snapshot.adapterConfig, ...change } },
+        }).returning();
+        const refused = await rollback(revision!.id);
+        expect(refused.status, JSON.stringify(refused.body)).toBe(403);
+      }
+      expect((await readTarget()).adapterConfig).toEqual(afterRollback.adapterConfig);
     } finally {
       if (previousHome === undefined) delete process.env.PAPERCLIP_HOME;
       else process.env.PAPERCLIP_HOME = previousHome;

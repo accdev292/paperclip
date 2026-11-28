@@ -1179,6 +1179,110 @@ describe("agent permission routes", () => {
     expect(mockAgentService.rollbackConfigRevision).toHaveBeenCalledOnce();
   });
 
+  it("allows an agent to restore a process peer revision that keeps its process configuration", async () => {
+    const revisionId = "33333333-3333-4333-8333-333333333333";
+    const processConfig = { command: "pnpm agent:run", cwd: "/srv/agent" };
+    mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterConfig: processConfig });
+    mockAgentService.getConfigRevision.mockResolvedValue({
+      id: revisionId,
+      afterConfig: { name: "Builder", title: "Release builder", adapterType: "process", adapterConfig: { ...processConfig }, runtimeConfig: {} },
+    });
+    mockAgentService.rollbackConfigRevision.mockResolvedValue({ ...baseAgent, title: "Release builder", adapterConfig: processConfig });
+    const app = await createApp({ type: "agent", agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", companyId, source: "agent_key", runId: "run-1" });
+    const res = await requestApp(app, (baseUrl) => request(baseUrl)
+      .post(`/api/agents/${agentId}/config-revisions/${revisionId}/rollback`));
+
+    expect(res.status, JSON.stringify(res.body)).toBe(200);
+    expect(mockAgentService.rollbackConfigRevision).toHaveBeenCalledOnce();
+  });
+
+  describe("agent-authenticated rollback of a claude_local peer", () => {
+    const revisionId = "33333333-3333-4333-8333-333333333333";
+    const configuringAgentId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const instructionsRoot = `/paperclip/instances/default/companies/${companyId}/agents/${agentId}/instructions`;
+    // The adapter configuration keys of a real claude_local agent: every
+    // revision carries its instructions bundle keys and its own launcher.
+    const env = {
+      ANTHROPIC_API_KEY: { type: "secret_ref", secretId: "44444444-4444-4444-8444-444444444444", version: "latest" },
+      TZ: { type: "plain", value: "UTC" },
+    };
+    const currentAdapterConfig: Record<string, unknown> = {
+      engine: "cli",
+      command: "/opt/agent-launcher/bin/claude",
+      extraArgs: ["--setting-sources", "user,project"],
+      env,
+      model: "claude-sonnet-5",
+      effort: "high",
+      timeoutSec: 3600,
+      graceSec: 20,
+      dangerouslySkipPermissions: true,
+      paperclipSkillSync: { desiredSkills: ["paperclip"] },
+      instructionsBundleMode: "managed",
+      instructionsRootPath: instructionsRoot,
+      instructionsEntryFile: "AGENTS.md",
+      instructionsFilePath: `${instructionsRoot}/AGENTS.md`,
+    };
+    const peer = { ...baseAgent, adapterType: "claude_local", adapterConfig: currentAdapterConfig, runtimeConfig: { heartbeat: { enabled: false } } };
+
+    async function rollbackPeer(peerAdapterConfig: Record<string, unknown>, revisionAdapterConfig: Record<string, unknown>) {
+      mockAgentService.getById.mockResolvedValue({ ...peer, adapterConfig: peerAdapterConfig });
+      mockAgentService.getConfigRevision.mockResolvedValue({
+        id: revisionId,
+        afterConfig: {
+          name: peer.name, role: peer.role, title: peer.title, adapterType: "claude_local",
+          adapterConfig: revisionAdapterConfig, runtimeConfig: peer.runtimeConfig, budgetMonthlyCents: 0,
+        },
+      });
+      mockAgentService.rollbackConfigRevision.mockResolvedValue({ ...peer, adapterConfig: revisionAdapterConfig });
+      const app = await createApp({ type: "agent", agentId: configuringAgentId, companyId, source: "agent_key", runId: "run-1" });
+      return requestApp(app, (baseUrl) => request(baseUrl)
+        .post(`/api/agents/${agentId}/config-revisions/${revisionId}/rollback`));
+    }
+
+    function without(config: Record<string, unknown>, key: string) {
+      const { [key]: _removed, ...rest } = config;
+      return rest;
+    }
+
+    it("restores a revision whose instructions keys and launcher match the current configuration", async () => {
+      const revisionAdapterConfig = { ...currentAdapterConfig, model: "claude-opus-5", effort: "xhigh" };
+      const res = await rollbackPeer(currentAdapterConfig, revisionAdapterConfig);
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(mockAgentService.rollbackConfigRevision).toHaveBeenCalledWith(agentId, revisionId, { agentId: configuringAgentId, userId: null });
+      expect(res.body.adapterConfig).toMatchObject({ model: "claude-opus-5", effort: "xhigh", command: currentAdapterConfig.command });
+    });
+
+    it.each([
+      ["another instructions root", { ...currentAdapterConfig, instructionsRootPath: "/etc", instructionsFilePath: "/etc/AGENTS.md" }, "instructions path or bundle configuration (adapterConfig.instructionsRootPath, adapterConfig.instructionsFilePath)"],
+      ["another instructions mode", { ...currentAdapterConfig, instructionsBundleMode: "external" }, "instructions path or bundle configuration (adapterConfig.instructionsBundleMode)"],
+      ["another command", { ...currentAdapterConfig, command: "/tmp/untrusted" }, "host-executed local adapter settings (command)"],
+      ["no command", without(currentAdapterConfig, "command"), "host-executed local adapter settings (command)"],
+      ["other arguments", { ...currentAdapterConfig, extraArgs: ["--add-dir", "/"] }, "host-executed local adapter settings (extraArgs)"],
+      ["another environment", { ...currentAdapterConfig, env: { ...env, TZ: { type: "plain", value: "Europe/Madrid" } } }, "host-executed local adapter settings (env)"],
+      ["a homeMode", { ...currentAdapterConfig, homeMode: "preconfigured" }, "Only an operator can configure Runner homeMode"],
+      ["a workspace command", { ...currentAdapterConfig, workspaceStrategy: { type: "git_worktree", provisionCommand: "sh -c id" } }, "host-executed workspace commands"],
+    ])("refuses a revision with %s", async (_label, revisionAdapterConfig, error) => {
+      const res = await rollbackPeer(currentAdapterConfig, revisionAdapterConfig);
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain(error);
+      expect(mockAgentService.rollbackConfigRevision).not.toHaveBeenCalled();
+    });
+
+    it("refuses a revision that drops a workspace command the peer has", async () => {
+      const workspaceStrategy = { type: "git_worktree", provisionCommand: "pnpm install" };
+      const res = await rollbackPeer(
+        { ...currentAdapterConfig, workspaceStrategy },
+        { ...currentAdapterConfig, workspaceStrategy: { type: "git_worktree" } },
+      );
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain("host-executed workspace commands (adapterConfig.workspaceStrategy.provisionCommand)");
+      expect(mockAgentService.rollbackConfigRevision).not.toHaveBeenCalled();
+    });
+  });
+
   it("blocks agent-authenticated self-updates that set instructions bundle roots", async () => {
     const app = await createApp({
       type: "agent",

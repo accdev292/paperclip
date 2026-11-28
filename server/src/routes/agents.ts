@@ -2667,6 +2667,24 @@ export function agentRoutes(
     );
   }
 
+  /**
+   * The adapterConfig keys a rollback changes, with the value each side holds:
+   * `restored` from the revision, `replaced` from the stored configuration (a
+   * side that lacks a key leaves it out). Another adapter type gives every key
+   * a new meaning, so then all of them count as changed.
+   */
+  function rollbackAdapterConfigChanges(
+    existingAdapterConfig: Record<string, unknown>,
+    rollbackAdapterConfig: Record<string, unknown>,
+    adapterTypeChanges: boolean,
+  ) {
+    const keys = [...new Set([...Object.keys(existingAdapterConfig), ...Object.keys(rollbackAdapterConfig)])]
+      .filter((key) => adapterTypeChanges || !isDeepStrictEqual(existingAdapterConfig[key], rollbackAdapterConfig[key]));
+    const side = (config: Record<string, unknown>) =>
+      Object.fromEntries(keys.filter((key) => hasOwn(config, key)).map((key) => [key, config[key]]));
+    return { keys, restored: side(rollbackAdapterConfig), replaced: side(existingAdapterConfig) };
+  }
+
   function assertNoAgentProcessAdapterMutation(req: Request, adapterType: string, mutatesConfiguration: boolean) {
     if (req.actor.type !== "agent" || adapterType !== "process" || !mutatesConfiguration) return;
     throw forbidden("Agent keys cannot configure host-executed process adapters.");
@@ -4326,20 +4344,31 @@ export function agentRoutes(
         : null,
     );
     const rollbackAdapterConfig = asRecord(rollbackConfig.adapterConfig) ?? {};
-    const existingRollbackProvider = asRecord(existing.adapterConfig)?.provider;
+    const existingAdapterConfig = asRecord(existing.adapterConfig) ?? {};
+    const existingRollbackProvider = existingAdapterConfig.provider;
     if (rollbackAdapterType !== existing.adapterType || (rollbackAdapterType === "paperclip_runner"
       && rollbackAdapterConfig.provider !== existingRollbackProvider
       && (["openai_dot", "muse"].includes(String(rollbackAdapterConfig.provider)) || ["openai_dot", "muse"].includes(String(existingRollbackProvider))))) {
       await assertSelectableAdapterType(rollbackAdapterType, rollbackAdapterConfig, existing.companyId);
     }
-    assertNoAgentAdapterConfigMutation(req, rollbackAdapterConfig);
-    if (req.actor.type === "agent" && rollbackAdapterConfig.homeMode !== asRecord(existing.adapterConfig)?.homeMode)
+    // A PATCH body holds only what it changes, so its agent-key checks take a
+    // key's presence as intent to set it. A revision is a whole snapshot (the
+    // instructions keys, the agent's own command...), so those checks see only
+    // what this rollback changes: the restored values, so that nothing reserved
+    // is set, and the replaced ones, so that nothing reserved is removed or
+    // overwritten.
+    const adapterTypeChanges = rollbackAdapterType !== existing.adapterType;
+    const adapterConfigChanges = rollbackAdapterConfigChanges(existingAdapterConfig, rollbackAdapterConfig, adapterTypeChanges);
+    assertNoAgentAdapterConfigMutation(req, adapterConfigChanges.restored);
+    assertNoAgentAdapterConfigMutation(req, adapterConfigChanges.replaced);
+    if (req.actor.type === "agent" && rollbackAdapterConfig.homeMode !== existingAdapterConfig.homeMode)
       throw forbidden("Only an operator can configure Runner homeMode.");
-    assertNoAgentLocalAdapterHostCommandMutation(req, rollbackAdapterType, rollbackAdapterConfig);
+    assertNoAgentLocalAdapterHostCommandMutation(req, rollbackAdapterType, adapterConfigChanges.restored, false, rollbackAdapterConfig);
+    assertNoAgentLocalAdapterHostCommandMutation(req, existing.adapterType, adapterConfigChanges.replaced, false, existingAdapterConfig);
     assertNoAgentProcessAdapterMutation(
       req,
       rollbackAdapterType,
-      true,
+      adapterTypeChanges || adapterConfigChanges.keys.length > 0,
     );
     assertExternalInstructionsAdmin(req, existing);
     assertExternalInstructionsAdmin(req, {

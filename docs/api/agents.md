@@ -154,3 +154,5 @@ POST /api/agents/{agentId}/config-revisions/{revisionId}/rollback
 ```
 
 View and roll back agent configuration changes.
+
+A rollback restores the revision's whole configuration. An agent key needs permission to change the target agent (none for its own), and the limits on what an agent key may set apply to what the rollback changes, compared with the agent's current configuration: the instructions bundle keys (`instructionsBundleMode`, `instructionsRootPath`, `instructionsEntryFile`, `instructionsFilePath`, `agentsMdPath`), a local adapter's host settings (`command`, `hermesCommand`, `args`, `extraArgs`, `cwd`, `env` beyond provider credential references, `filesystemSandboxCommand`), the Runner `homeMode`, external-agent pairing and access settings, workspace commands, and a process adapter's configuration. A revision that keeps them as they are restores; one that would set, change or remove any of them returns `403`, as a `PATCH` that sets them does. A revision with another adapter type counts every adapter setting as changed.
