@@ -330,6 +330,34 @@ const support = await getEmbeddedPostgresTestSupport();
     expect(await db.select().from(runUsageReceipts).where(eq(runUsageReceipts.runId, owner.runId))).toHaveLength(3);
   });
 
+  it("counts a spooled receipt that its owner settled between the listing and the read as handled, not failed", async () => {
+    const sourceId = randomUUID();
+    const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });
+    const settledElsewhere = receipt(owner, sourceId, 1, 0.01);
+    const left = receipt(owner, sourceId, 2, 0.02);
+    const settledFile = await usageReceipts.spoolUsageReceipt(settledElsewhere, directory);
+    await usageReceipts.spoolUsageReceipt(left, directory);
+    // The run's usage recorder persists its own receipt and removes the file
+    // right after the replay listed the directory (production: 132 ms apart).
+    const readdir = fs.readdir.bind(fs);
+    const listing = vi.spyOn(fs, "readdir").mockImplementationOnce((async (...args: Parameters<typeof fs.readdir>) => {
+      const names = await readdir(...args);
+      await persistUsageReceipt(db, settledElsewhere);
+      await fs.rm(settledFile);
+      return names;
+    }) as typeof fs.readdir);
+    const errors = vi.spyOn((await import("../middleware/logger.js")).logger, "error");
+    try {
+      expect(await usageReceipts.replayUsageReceipts(db, directory)).toEqual({ replayed: 1, failed: 0 });
+      expect(errors.mock.calls.filter(([, message]) => message === "Accounting spool receipt remains pending")).toEqual([]);
+      expect((await fs.readdir(directory)).filter(name => name.endsWith(".json"))).toEqual([]);
+      expect(await db.select().from(runUsageReceipts).where(eq(runUsageReceipts.runId, owner.runId))).toHaveLength(2);
+    } finally {
+      listing.mockRestore();
+      errors.mockRestore();
+    }
+  });
+
   it("resolves an already queued older money-only debt without rewinding a newer correction", async () => {
     const sourceId = randomUUID();
     const owner = await seed({ usageJson: { accountingReceiptSourceId: sourceId, accountingReceiptSequence: 0 } });

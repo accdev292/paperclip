@@ -465,6 +465,11 @@ export async function replayUsageReceipts(db: Db, directory = usageReceiptSpoolP
       await persistUsageReceipt(db, envelopeSchema.parse(JSON.parse(await fs.readFile(file, "utf8"))));
       await fs.rm(file, { force: true }); replayed++;
     } catch (error) {
+      // Every path that removes a spool entry persists it first (the recorder
+      // after its own write, run recovery, another replay), so an entry gone
+      // since the listing was settled by its owner, as readPendingRunUsageReceipts
+      // already assumes.
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
       failed++;
       // Rotate failures behind fresh entries without discarding the evidence.
       await fs.rename(file, path.join(directory, `retry-${Date.now()}-${randomUUID()}.json`)).catch(() => undefined);
