@@ -77,6 +77,7 @@ import type {
   AdapterRuntimeMcpServer,
   AdapterRuntimeToolAccess,
 } from "../../adapters/index.js";
+import type { AdapterExecutionTarget } from "@paperclipai/adapter-utils/execution-target";
 import { createRuntimeToolsToken } from "../../runtime-tools-token.js";
 import { parseObject } from "../../adapters/utils.js";
 import {
@@ -1220,6 +1221,43 @@ export async function buildPaperclipRuntimeMcpServers(input: {
       connectionId: `assignment:${assignmentDigest}`,
     },
   ];
+}
+
+function isLoopbackIpv4(host: string): boolean {
+  const parts = host.split(".");
+  return parts.length === 4 && parts[0] === "127"
+    && parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255);
+}
+
+function isHostOnlyHostname(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (host === "localhost" || host.endsWith(".localhost")) return true;
+  if (host === "::1" || host === "0.0.0.0" || host === "::") return true;
+  // WHATWG URL serializes ::ffff:127.0.0.1 as ::ffff:7f00:1.
+  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):[0-9a-f]{1,4}$/);
+  if (mappedHex?.[1]) return parseInt(mappedHex[1], 16) >> 8 === 127;
+  const mapped = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
+  return isLoopbackIpv4(mapped?.[1] ?? host);
+}
+
+/**
+ * A sandbox or SSH host has its own loopback: an MCP server announced at this
+ * host's loopback (PAPERCLIP_API_URL pinned to 127.0.0.1, the usual self-hosted
+ * setup) can never answer there, and its config would carry this run's tokens
+ * into that environment for nothing. Agents there reach Paperclip through the
+ * callback bridge, which does not relay MCP. Any other address is offered: only
+ * the remote side can tell whether it reaches it.
+ */
+export function runtimeMcpServerReachableFrom(
+  server: Pick<AdapterRuntimeMcpServer, "url">,
+  target: AdapterExecutionTarget | null | undefined,
+): boolean {
+  if (target?.kind !== "remote") return true;
+  try {
+    return !isHostOnlyHostname(new URL(server.url).hostname);
+  } catch {
+    return false;
+  }
 }
 
 export function createAdapterRuntimeMcpAccess(

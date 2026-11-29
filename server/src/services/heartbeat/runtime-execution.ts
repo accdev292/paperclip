@@ -26,6 +26,7 @@ import {
   createAdapterRuntimeMcpAccess,
   createManagedMcpRunConfig,
   revokeHeartbeatRunGatewayTokens,
+  runtimeMcpServerReachableFrom,
 } from "./run-preparation.js";
 import {
   WorkspaceValidationFailure,
@@ -835,7 +836,22 @@ export async function executeHeartbeatRuntime(db: Db, input: HeartbeatRuntimeExe
         runtimeMcpServers.unshift({ name: "Paperclip projects", url: `${paperclipApiBaseUrl()}/api/mcp/project-tools`,
           token: authToken, connectionId: "paperclip-project-tools" });
       }
-      const runtimeMcp = createAdapterRuntimeMcpAccess(runtimeMcpServers);
+      const hostOnlyMcpServers = runtimeMcpServers.filter(
+        (server) => !runtimeMcpServerReachableFrom(server, executionTarget),
+      );
+      if (hostOnlyMcpServers.length > 0) {
+        const origins = [...new Set(hostOnlyMcpServers.map((server) => {
+          try { return new URL(server.url).origin; } catch { return server.url; }
+        }))];
+        await onLog(
+          "stdout",
+          `[paperclip] Not offering ${hostOnlyMcpServers.map((server) => server.name).join(", ")} to this run: ` +
+            `${origins.join(", ")} is this server's own loopback address, which the ${executionTarget?.kind === "remote" && executionTarget.transport === "ssh" ? "SSH host" : "sandbox"} cannot reach.\n`,
+        );
+      }
+      const runtimeMcp = createAdapterRuntimeMcpAccess(
+        runtimeMcpServers.filter((server) => !hostOnlyMcpServers.includes(server)),
+      );
       if (runtimeTools && runtimeToolDelivery === "invocation_context") {
         adapterContext.paperclipRuntimeTools = runtimeTools;
       }
