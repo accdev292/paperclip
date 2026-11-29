@@ -1034,7 +1034,7 @@ describe("claude execute", () => {
 
       expect(result.timedOut).toBe(false);
       expect(result.errorCode).toBe("remote_connection_lost");
-      expect(result.errorMessage).toMatch(/^Lost the connection to the remote environment after \d+s;/);
+      expect(result.errorMessage).toMatch(/^Lost the connection to the remote environment after \d+s, so this is not a timeout\./);
       expect(result.errorMessage).toContain(lost);
       expect(result.errorMessage).not.toContain("Timed out");
     } finally {

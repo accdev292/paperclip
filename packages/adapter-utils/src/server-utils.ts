@@ -69,7 +69,13 @@ export interface RunProcessResult {
   // A sandbox provider lost the command's output stream before the command
   // ended (`PluginEnvironmentExecuteResult.streamLost`): the command may still
   // be running remotely. Absent on every other producer.
-  streamLost?: { message: string };
+  // The core adds when the stream was lost and, when it could not follow the
+  // command to its end, why (`runAdapterExecutionTargetProcess`).
+  streamLost?: {
+    message: string;
+    afterMs?: number;
+    followFailure?: "unreachable" | "vanished" | "cancelled";
+  };
 }
 
 export interface TerminalResultCleanupOptions {

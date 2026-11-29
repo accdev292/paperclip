@@ -154,13 +154,25 @@ adapter env is kept, and no script is installed.
 A sandbox provider can lose the stream of the Claude command while the sandbox
 and the command keep running. E2B's proxy does this (`the connection to sandbox
 … ended before the stream completed`), and the provider reports it as
-`streamLost` instead of a timeout. The run then fails with the error code
-`remote_connection_lost` and the message `Lost the connection to the remote
-environment after <time>; the command may still have been running there, so
-this is not a timeout.`, followed by the provider's full message, which the run
-log also shows. The stop reason is `remote_connection_lost`, not `timeout`.
-Paperclip retries the run with the same bounded transient retry that it gave
-this case when it surfaced as `timed_out`.
+`streamLost` instead of a timeout. The run log shows the provider's full
+message.
+
+Paperclip then follows the command in the sandbox. The run-log wrapper keeps
+the command's stdout, stderr, exit status and shell pid in files under the
+bridge's `logs/` directory, and the host keeps reading them until the exit
+status appears. It then reads both files back whole and finishes the run as if
+the stream had held. It stops following when the sandbox stops answering, when
+the command ends without writing its status, when the run is cancelled, or
+when the run's own `timeoutSec` passes; in the last two cases it also asks the
+sandbox to stop the command, and a passed `timeoutSec` is a real timeout.
+
+When it cannot follow the command to its end, the run fails with the error
+code `remote_connection_lost` and the message `Lost the connection to the
+remote environment after <time>, so this is not a timeout.`, a sentence with
+the reason and the provider's message. The stop reason is
+`remote_connection_lost`, not `timeout`. Paperclip retries the run with the
+same bounded transient retry that it gave this case when it surfaced as
+`timed_out`.
 
 For manual local CLI usage outside heartbeat runs (for example running as `claudecoder` directly), use:
 

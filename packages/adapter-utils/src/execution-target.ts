@@ -58,6 +58,7 @@ import {
 } from "./http2-bridge-server.js";
 import {
   createSandboxRunLogTailFactory,
+  type SandboxRunFollowOutcome,
   type SandboxRunLogTailFactory,
 } from "./sandbox-run-log-stream.js";
 import {
@@ -317,6 +318,9 @@ export interface AdapterExecutionTargetProcessOptions {
    */
   settleRunDisposition?: (() => DuplexBrokerRunDisposition) | null;
   localProcessSandbox?: LocalProcessSandboxOptions | null;
+  /** Sandbox-only: the run's cancellation. Read only while following a
+   * command whose stream the provider lost. */
+  signal?: AbortSignal | null;
 }
 
 export interface AdapterExecutionTargetShellOptions {
@@ -920,28 +924,46 @@ function formatElapsed(ms: number): string {
   return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
+const LOST_COMMAND_FOLLOW_FAILURES = {
+  unreachable: "The environment then stopped answering, so Paperclip could not follow the command to its end.",
+  vanished: "The command then ended there without recording its exit status.",
+  cancelled: "The run was cancelled while Paperclip was following the command.",
+} as const;
+
 /** The run's error message for a `remote_connection_lost` process result. */
 export function formatRemoteConnectionLostMessage(
   proc: Pick<RunProcessResult, "durationMs" | "streamLost">,
 ): string {
-  const after = typeof proc.durationMs === "number" ? ` after ${formatElapsed(proc.durationMs)}` : "";
+  const afterMs = proc.streamLost?.afterMs ?? proc.durationMs;
+  const after = typeof afterMs === "number" ? ` after ${formatElapsed(afterMs)}` : "";
+  const followFailure = proc.streamLost?.followFailure;
+  const outcome = followFailure
+    ? LOST_COMMAND_FOLLOW_FAILURES[followFailure]
+    : "The command may still have been running there.";
   const provider = proc.streamLost?.message ? ` The provider reported: ${proc.streamLost.message}` : "";
-  return `Lost the connection to the remote environment${after}; the command may still have been running there, ` +
-    `so this is not a timeout.${provider}`;
+  return `Lost the connection to the remote environment${after}, so this is not a timeout. ${outcome}${provider}`;
 }
 
 // A provider that lost the command's stream answered before the command
 // ended, so neither its timeout flag nor its exit code describes the command.
 // Fail closed with the typed code; the caller logs the provider's message in
 // full, since the run-log tail's suffix arithmetic would cut its first bytes.
-function remoteConnectionLostResult(result: RunProcessResult, durationMs: number): RunProcessResult {
+function remoteConnectionLostResult(
+  result: RunProcessResult,
+  input: { afterMs: number; durationMs: number; followFailure?: keyof typeof LOST_COMMAND_FOLLOW_FAILURES },
+): RunProcessResult {
   return {
     ...result,
     exitCode: 1,
     signal: null,
     timedOut: false,
     errorCode: REMOTE_CONNECTION_LOST_ERROR_CODE,
-    durationMs: result.durationMs ?? durationMs,
+    durationMs: input.durationMs,
+    streamLost: {
+      message: result.streamLost?.message ?? "",
+      afterMs: input.afterMs,
+      ...(input.followFailure ? { followFailure: input.followFailure } : {}),
+    },
   };
 }
 
@@ -996,6 +1018,7 @@ export async function runAdapterExecutionTargetProcess(
       runLogTail.start(options.onLog);
     }
     const commandStartedAtMs = Date.now();
+    const commandTimeoutMs = options.timeoutSec > 0 ? options.timeoutSec * 1000 : target.timeoutMs ?? undefined;
     try {
       const result = await runner.execute({
         command: execCommand,
@@ -1003,7 +1026,7 @@ export async function runAdapterExecutionTargetProcess(
         cwd: target.remoteCwd,
         env,
         stdin: options.stdin,
-        timeoutMs: options.timeoutSec > 0 ? options.timeoutSec * 1000 : target.timeoutMs ?? undefined,
+        timeoutMs: commandTimeoutMs,
         ...(options.useSession !== undefined ? { useSession: options.useSession } : {}),
         ...(options.useSession === true ? { commandTimeoutMs: Math.max(0, options.timeoutSec) * 1000 } : {}),
         // The tail loop already streams incremental chunks; suppress the
@@ -1014,10 +1037,57 @@ export async function runAdapterExecutionTargetProcess(
           : undefined,
       });
       if (result.streamLost) {
-        const lost = remoteConnectionLostResult(result, Date.now() - commandStartedAtMs);
+        const lostAfterMs = Date.now() - commandStartedAtMs;
+        // The run-log wrapper leaves the command's output and exit status in
+        // the sandbox: follow it there to its end, as if the stream had held.
+        // Without the wrapper there is nothing to follow.
+        const follow = runLogTail?.follow?.bind(runLogTail);
+        let followed: SandboxRunFollowOutcome | null = null;
+        if (follow) {
+          await options.onLog(
+            "stderr",
+            `[paperclip] The provider lost this command's stream after ${formatElapsed(lostAfterMs)} ` +
+              `(${result.streamLost.message}). Following the command in the environment.\n`,
+          );
+          followed = await follow({
+            deadlineAtMs: commandTimeoutMs ? commandStartedAtMs + commandTimeoutMs : null,
+            signal: options.signal,
+          });
+        }
+        if (followed?.kind === "exited") {
+          const exited: RunProcessResult = {
+            exitCode: followed.exitCode,
+            signal: null,
+            timedOut: false,
+            stdout: followed.stdout,
+            stderr: followed.stderr,
+            pid: result.pid,
+            startedAt: result.startedAt,
+            finishedAt: new Date().toISOString(),
+            durationMs: Date.now() - commandStartedAtMs,
+          };
+          if (followed.exitCode >= 0) options.onProcessStopped?.();
+          const settled = applyRunDispositionSeam(exited, options.settleRunDisposition);
+          await runLogTail?.finish({ stdout: exited.stdout, stderr: exited.stderr });
+          await options.onLog(
+            "stderr",
+            `[paperclip] Followed the command in the environment to its end: exit code ${followed.exitCode}.\n`,
+          );
+          return settled;
+        }
         // The provider's batch holds only what arrived before the loss, while
         // the tail streamed what the sandbox's own files held at its last read.
         if (runLogTail) await runLogTail.finish({ stdout: "", stderr: "" });
+        if (followed?.kind === "deadline") {
+          // The run's own time limit passed while following: a real timeout.
+          const { streamLost: _lost, ...rest } = result;
+          return { ...rest, exitCode: null, signal: null, timedOut: true, durationMs: Date.now() - commandStartedAtMs };
+        }
+        const lost = remoteConnectionLostResult(result, {
+          afterMs: lostAfterMs,
+          durationMs: Date.now() - commandStartedAtMs,
+          ...(followed ? { followFailure: followed.kind } : {}),
+        });
         await options.onLog("stderr", `[paperclip] ${formatRemoteConnectionLostMessage(lost)}\n`);
         return lost;
       }

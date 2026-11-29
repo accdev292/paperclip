@@ -22,7 +22,10 @@ const DEFAULT_TAIL_MAX_CONSECUTIVE_FAILURES = 3;
 
 const TAIL_MARKER_STDOUT = "__PAPERCLIP_RUN_LOG_STDOUT__";
 const TAIL_MARKER_STDERR = "__PAPERCLIP_RUN_LOG_STDERR__";
+const TAIL_MARKER_STATE = "__PAPERCLIP_RUN_LOG_STATE__";
 const TAIL_MARKER_END = "__PAPERCLIP_RUN_LOG_END__";
+// One read of a whole log file after a followed command exits.
+const FOLLOW_READ_CHUNK_BYTES = 1024 * 1024;
 
 export type SandboxRunLogSink = (stream: "stdout" | "stderr", chunk: string) => Promise<void>;
 
@@ -45,7 +48,21 @@ export interface SandboxRunLogTailHandle {
   finish(finalBatch: { stdout: string; stderr: string }): Promise<void>;
   /** Stop the poll loop without emitting anything further (error path). */
   abort(): Promise<void>;
+  /**
+   * Only after the provider lost the command's stream (`streamLost`): keep
+   * reading the command's log files in the sandbox, emitting what is new,
+   * until the wrapper's status file appears, then return the exit code and
+   * the complete stdout and stderr read back from the files. It stops, with
+   * no result, when the environment stops answering, the command ends
+   * without a status, the deadline passes or the signal aborts; on the last
+   * two it also asks the sandbox to stop the command.
+   */
+  follow?(input: { deadlineAtMs: number | null; signal?: AbortSignal | null }): Promise<SandboxRunFollowOutcome>;
 }
+
+export type SandboxRunFollowOutcome =
+  | { kind: "exited"; exitCode: number; stdout: string; stderr: string }
+  | { kind: "unreachable" | "vanished" | "deadline" | "cancelled" };
 
 export interface SandboxRunLogTailFactory {
   create(): SandboxRunLogTailHandle;
@@ -102,6 +119,7 @@ export function createSandboxRunLogTailFactory(
     const stdoutLog = path.posix.join(options.logsDir, `${baseName}-stdout.log`);
     const stderrLog = path.posix.join(options.logsDir, `${baseName}-stderr.log`);
     const statusFile = path.posix.join(options.logsDir, `${baseName}-status`);
+    const pidFile = path.posix.join(options.logsDir, `${baseName}-pid`);
 
     const streams: [TailStreamState, TailStreamState] = [
       { stream: "stdout", logFile: stdoutLog, offset: 0, decoder: new StringDecoder("utf8") },
@@ -128,7 +146,7 @@ export function createSandboxRunLogTailFactory(
       });
     }
 
-    function buildTickScript(): string {
+    function buildStreamReadLines(): string[] {
       const lines: string[] = [`printf '%s\\n' ${shellQuote(TAIL_MARKER_STDOUT)}`];
       for (const state of streams) {
         if (state.stream === "stderr") {
@@ -138,8 +156,11 @@ export function createSandboxRunLogTailFactory(
           `if [ -f ${shellQuote(state.logFile)} ]; then tail -c +${state.offset + 1} ${shellQuote(state.logFile)} | head -c ${maxChunkBytes} | base64; fi`,
         );
       }
-      lines.push(`printf '%s\\n' ${shellQuote(TAIL_MARKER_END)}`);
-      return lines.join("\n");
+      return lines;
+    }
+
+    function buildTickScript(): string {
+      return [...buildStreamReadLines(), `printf '%s\\n' ${shellQuote(TAIL_MARKER_END)}`].join("\n");
     }
 
     function parseTickOutput(stdout: string): { stdout: Buffer; stderr: Buffer } | null {
@@ -186,6 +207,82 @@ export function createSandboxRunLogTailFactory(
       await emitBytes(streams[1], sections.stderr);
     }
 
+    function decodeSection(lines: string[], start: string, end: string): Buffer | null {
+      const from = lines.indexOf(start);
+      const to = lines.indexOf(end);
+      return from < 0 || to < from ? null : decodeBase64Section(lines.slice(from + 1, to));
+    }
+
+    async function runScript(script: string, timeoutMs: number): Promise<string> {
+      const result = await options.runner.execute({
+        command: shellCommand,
+        args: shellCommandArgs(script),
+        cwd: options.remoteCwd,
+        env: { [SANDBOX_EXEC_CHANNEL_ENV]: SANDBOX_EXEC_CHANNEL_BRIDGE },
+        timeoutMs,
+      });
+      if (result.timedOut || (result.exitCode ?? 1) !== 0 || result.streamLost) {
+        throw new Error(`Run log follow read failed (exit ${result.exitCode ?? "null"}${result.timedOut ? ", timed out" : ""}).`);
+      }
+      return result.stdout;
+    }
+
+    // The wrapper's shell is checked before the status file: it writes the
+    // status before it exits, so a shell found gone with no status ended
+    // without one.
+    async function followTick(timeoutMs: number) {
+      const stdout = await runScript([
+        ...buildStreamReadLines(),
+        `printf '%s\\n' ${shellQuote(TAIL_MARKER_STATE)}`,
+        `if [ -s ${shellQuote(pidFile)} ] && kill -0 "$(cat ${shellQuote(pidFile)})" 2>/dev/null; then echo alive; ` +
+          `elif [ -s ${shellQuote(pidFile)} ]; then echo gone; else echo nopid; fi`,
+        `if [ -s ${shellQuote(statusFile)} ]; then printf 'status:%s\\n' "$(cat ${shellQuote(statusFile)})"; fi`,
+        `printf '%s\\n' ${shellQuote(TAIL_MARKER_END)}`,
+      ].join("\n"), timeoutMs);
+      const lines = stdout.split(/\r?\n/);
+      const out = decodeSection(lines, TAIL_MARKER_STDOUT, TAIL_MARKER_STDERR);
+      const err = decodeSection(lines, TAIL_MARKER_STDERR, TAIL_MARKER_STATE);
+      const stateAt = lines.indexOf(TAIL_MARKER_STATE);
+      const endAt = lines.indexOf(TAIL_MARKER_END);
+      if (!out || !err || stateAt < 0 || endAt < stateAt) throw new Error("Run log follow read returned unparseable output.");
+      const state = lines.slice(stateAt + 1, endAt);
+      const statusLine = state.find((line) => line.startsWith("status:"));
+      const status = statusLine ? Number.parseInt(statusLine.slice("status:".length), 10) : null;
+      return {
+        stdout: out,
+        stderr: err,
+        running: state[0] === "alive",
+        status: status !== null && Number.isInteger(status) ? status : null,
+      };
+    }
+
+    async function readWholeFile(file: string): Promise<string> {
+      const chunks: Buffer[] = [];
+      let offset = 0;
+      for (;;) {
+        const stdout = await runScript([
+          `printf '%s\\n' ${shellQuote(TAIL_MARKER_STDOUT)}`,
+          `if [ -f ${shellQuote(file)} ]; then tail -c +${offset + 1} ${shellQuote(file)} | head -c ${FOLLOW_READ_CHUNK_BYTES} | base64; fi`,
+          `printf '%s\\n' ${shellQuote(TAIL_MARKER_END)}`,
+        ].join("\n"), tickTimeoutMs);
+        const chunk = decodeSection(stdout.split(/\r?\n/), TAIL_MARKER_STDOUT, TAIL_MARKER_END);
+        if (!chunk) throw new Error("Run log follow read returned unparseable output.");
+        chunks.push(chunk);
+        offset += chunk.length;
+        if (chunk.length < FOLLOW_READ_CHUNK_BYTES) return Buffer.concat(chunks).toString("utf8");
+      }
+    }
+
+    // Best effort: the run is over for Paperclip, so the command should not
+    // keep working in a sandbox that may be reused.
+    async function stopFollowedCommand(): Promise<void> {
+      await runScript([
+        `stop_tree() { for child in $(pgrep -P "$1" 2>/dev/null); do stop_tree "$child"; done; kill -TERM "$1" 2>/dev/null; }`,
+        `if [ -s ${shellQuote(pidFile)} ]; then stop_tree "$(cat ${shellQuote(pidFile)})"; fi`,
+        "true",
+      ].join("\n"), tickTimeoutMs).catch(() => undefined);
+    }
+
     async function loop(): Promise<void> {
       let consecutiveFailures = 0;
       while (!stopped) {
@@ -226,6 +323,9 @@ export function createSandboxRunLogTailFactory(
           `err_log=${shellQuote(stderrLog)}`,
           `status_file=${shellQuote(statusFile)}`,
           `mkdir -p ${shellQuote(options.logsDir)}`,
+          // Lets a host that lost this command's stream tell a running
+          // command from one that ended without writing its status.
+          `printf '%s' "$$" > ${shellQuote(pidFile)}`,
           `: > "$out_log"`,
           `: > "$err_log"`,
           `rm -f "$status_file"`,
@@ -270,6 +370,64 @@ export function createSandboxRunLogTailFactory(
       },
       async abort() {
         await stopLoop();
+      },
+      async follow(input) {
+        await stopLoop();
+        const signal = input.signal ?? null;
+        const wake = () => wakeSleep?.();
+        signal?.addEventListener("abort", wake);
+        try {
+          let failures = 0;
+          let exitCode: number | null = null;
+          let doneAfterStatus = false;
+          while (exitCode === null || !doneAfterStatus) {
+            if (signal?.aborted) {
+              await stopFollowedCommand();
+              return { kind: "cancelled" };
+            }
+            const remainingMs = input.deadlineAtMs === null ? null : input.deadlineAtMs - Date.now();
+            if (remainingMs !== null && remainingMs <= 0) {
+              await stopFollowedCommand();
+              return { kind: "deadline" };
+            }
+            let tick: Awaited<ReturnType<typeof followTick>>;
+            try {
+              tick = await followTick(remainingMs === null ? tickTimeoutMs : Math.max(1, Math.min(tickTimeoutMs, remainingMs)));
+              failures = 0;
+            } catch {
+              failures += 1;
+              if (failures >= maxConsecutiveFailures) return { kind: "unreachable" };
+              await sleep(pollIntervalMs);
+              continue;
+            }
+            await emitBytes(streams[0], tick.stdout);
+            await emitBytes(streams[1], tick.stderr);
+            const grew = tick.stdout.length > 0 || tick.stderr.length > 0;
+            if (tick.status !== null) {
+              // Done once a read after the one that saw the status brings
+              // nothing new: the tees have flushed what the command wrote.
+              doneAfterStatus = exitCode !== null && !grew;
+              exitCode = tick.status;
+            } else if (!tick.running) {
+              return { kind: "vanished" };
+            }
+            if (!doneAfterStatus && tick.stdout.length < maxChunkBytes && tick.stderr.length < maxChunkBytes) {
+              await sleep(pollIntervalMs);
+            }
+          }
+          try {
+            return {
+              kind: "exited",
+              exitCode,
+              stdout: await readWholeFile(stdoutLog),
+              stderr: await readWholeFile(stderrLog),
+            };
+          } catch {
+            return { kind: "unreachable" };
+          }
+        } finally {
+          signal?.removeEventListener("abort", wake);
+        }
       },
     };
   }
