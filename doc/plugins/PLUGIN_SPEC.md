@@ -1730,7 +1730,7 @@ expect(data.syncedCount).toBeGreaterThan(0);
 For developing a plugin against a running Paperclip instance:
 
 - The operator installs the plugin from a local path: `npx paperclipai plugin install ./path/to/plugin`
-- The host watches the plugin directory for changes and restarts the worker on rebuild.
+- The host watches the plugin directory for changes and restarts the worker on rebuild, from the install on: a plugin installed, enabled or disabled through the API reaches the dev watcher, the tool dispatcher and the other lifecycle listeners without a server restart.
 - `devUiUrl` in plugin config can point to a local Vite dev server for UI hot-reload.
 - The plugin settings page shows real-time logs from the worker for debugging.
 

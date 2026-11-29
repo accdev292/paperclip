@@ -62,6 +62,7 @@ import {
   createServer as createHttpServer,
   type Server as HttpServer,
 } from "node:http";
+import { EventEmitter } from "node:events";
 import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -865,7 +866,11 @@ export async function createApp(
   const eventBus = createPluginEventBus();
   setPluginEventBus(eventBus);
   const jobStore = pluginJobStore(db);
-  const lifecycle = pluginLifecycleManager(db, { workerManager });
+  // One event stream for this manager and the plugin routes' own (built with
+  // the runtime loader), so the dev watcher and the tool dispatcher also follow
+  // plugins installed, enabled or disabled through the API.
+  const pluginLifecycleEvents = new EventEmitter();
+  const lifecycle = pluginLifecycleManager(db, { workerManager, events: pluginLifecycleEvents });
   const scheduler = createPluginJobScheduler({
     isBackgroundWorkEnabled: () => !isWarmStandby() && !isIdleTaskDrainActive(),
     db,
@@ -1007,6 +1012,7 @@ export async function createApp(
       { toolDispatcher },
       { workerManager },
       { toolGateway },
+      { events: pluginLifecycleEvents },
     ),
   );
   api.use(

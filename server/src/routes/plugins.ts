@@ -22,6 +22,7 @@
 import { access, readdir, readFile } from "node:fs/promises";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import type { EventEmitter } from "node:events";
 import { pluginApiUpgrade, proxyPluginApiWebSocket } from "../realtime/plugin-api-ws.js";
 import { trustedBoardMutationOrigin } from "../middleware/board-mutation-guard.js";
 import { authorizationService } from "../services/authorization.js";
@@ -451,6 +452,11 @@ export interface PluginRouteToolGatewayDeps {
   toolGateway: ToolGatewayService;
 }
 
+export interface PluginRouteLifecycleDeps {
+  /** The server's plugin lifecycle event stream (`PluginLifecycleManagerOptions.events`). */
+  events: EventEmitter;
+}
+
 interface PluginScopedApiRequest {
   routeKey: string;
   method: string;
@@ -538,12 +544,14 @@ export function pluginRoutes(
   toolDeps?: PluginRouteToolDeps,
   bridgeDeps?: PluginRouteBridgeDeps,
   toolGatewayDeps?: PluginRouteToolGatewayDeps,
+  lifecycleDeps?: PluginRouteLifecycleDeps,
 ) {
   const router = Router();
   const registry = pluginRegistryService(db);
   const lifecycle = pluginLifecycleManager(db, {
     loader,
     workerManager: bridgeDeps?.workerManager ?? webhookDeps?.workerManager,
+    events: lifecycleDeps?.events,
   });
   const issuesSvc = issueService(db);
 

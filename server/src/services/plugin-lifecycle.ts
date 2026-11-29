@@ -278,6 +278,15 @@ export interface PluginLifecycleManagerOptions {
    * caller is responsible for managing worker processes externally.
    */
   workerManager?: PluginWorkerManager;
+
+  /**
+   * Emit lifecycle events on this emitter instead of a private one. The
+   * server builds two managers, one without a runtime loader for startup and
+   * one with it for the plugin routes; sharing their emitter lets the
+   * listeners of the first (the dev watcher, the tool dispatcher) see what
+   * the routes install, enable or disable while the server runs.
+   */
+  events?: EventEmitter;
 }
 
 /**
@@ -309,6 +318,7 @@ export function pluginLifecycleManager(
   // as well as the new options object form.
   let loaderArg: PluginLoader | undefined;
   let workerManager: PluginWorkerManager | undefined;
+  let sharedEvents: EventEmitter | undefined;
 
   if (options && typeof options === "object" && "discoverAll" in options) {
     // Legacy: second arg is a PluginLoader directly
@@ -317,11 +327,12 @@ export function pluginLifecycleManager(
     const opts = options as PluginLifecycleManagerOptions;
     loaderArg = opts.loader;
     workerManager = opts.workerManager;
+    sharedEvents = opts.events;
   }
 
   const registry = pluginRegistryService(db);
   const pluginLoaderInstance = loaderArg ?? pluginLoader(db);
-  const emitter = new EventEmitter();
+  const emitter = sharedEvents ?? new EventEmitter();
   emitter.setMaxListeners(100); // plugins may have many listeners; 100 is a safe upper bound
 
   const log = logger.child({ service: "plugin-lifecycle" });
