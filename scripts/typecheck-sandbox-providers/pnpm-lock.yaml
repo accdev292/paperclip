@@ -74,7 +74,7 @@ importers:
   ../../packages/plugins/sandbox-providers/e2b:
     dependencies:
       e2b:
-        specifier: ^2.19.0
+        specifier: ^2.53.1
         version: 2.62.1
     devDependencies:
       '@types/node':
