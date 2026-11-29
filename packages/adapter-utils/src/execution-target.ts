@@ -904,6 +904,47 @@ export async function resolveAdapterExecutionTargetCommandForLogs(
   });
 }
 
+/**
+ * The typed code of a run whose sandbox provider lost the command's output
+ * stream (`RunProcessResult.streamLost`) while the command may still have
+ * been running. Like a lost duplex channel, the run fails closed with a
+ * non-zero exit; the server retries it as a transient failure.
+ */
+export const REMOTE_CONNECTION_LOST_ERROR_CODE = "remote_connection_lost";
+
+function formatElapsed(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} min ${seconds % 60}s`;
+  return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
+
+/** The run's error message for a `remote_connection_lost` process result. */
+export function formatRemoteConnectionLostMessage(
+  proc: Pick<RunProcessResult, "durationMs" | "streamLost">,
+): string {
+  const after = typeof proc.durationMs === "number" ? ` after ${formatElapsed(proc.durationMs)}` : "";
+  const provider = proc.streamLost?.message ? ` The provider reported: ${proc.streamLost.message}` : "";
+  return `Lost the connection to the remote environment${after}; the command may still have been running there, ` +
+    `so this is not a timeout.${provider}`;
+}
+
+// A provider that lost the command's stream answered before the command
+// ended, so neither its timeout flag nor its exit code describes the command.
+// Fail closed with the typed code; the caller logs the provider's message in
+// full, since the run-log tail's suffix arithmetic would cut its first bytes.
+function remoteConnectionLostResult(result: RunProcessResult, durationMs: number): RunProcessResult {
+  return {
+    ...result,
+    exitCode: 1,
+    signal: null,
+    timedOut: false,
+    errorCode: REMOTE_CONNECTION_LOST_ERROR_CODE,
+    durationMs: result.durationMs ?? durationMs,
+  };
+}
+
 // Apply the run-disposition seam to one clean process result. Only a clean
 // completion is success-eligible: a timed-out, signalled, or non-zero-exit
 // result is already a failure, so the seam leaves it unchanged. This is the same
@@ -954,6 +995,7 @@ export async function runAdapterExecutionTargetProcess(
       ({ command: execCommand, args: execArgs } = runLogTail.wrapCommand(command, args));
       runLogTail.start(options.onLog);
     }
+    const commandStartedAtMs = Date.now();
     try {
       const result = await runner.execute({
         command: execCommand,
@@ -971,6 +1013,14 @@ export async function runAdapterExecutionTargetProcess(
           ? async (meta) => options.onSpawn?.({ ...meta, processGroupId: null })
           : undefined,
       });
+      if (result.streamLost) {
+        const lost = remoteConnectionLostResult(result, Date.now() - commandStartedAtMs);
+        // The provider's batch holds only what arrived before the loss, while
+        // the tail streamed what the sandbox's own files held at its last read.
+        if (runLogTail) await runLogTail.finish({ stdout: "", stderr: "" });
+        await options.onLog("stderr", `[paperclip] ${formatRemoteConnectionLostMessage(lost)}\n`);
+        return lost;
+      }
       // Settle the duplex run disposition synchronously at the clean-completion
       // boundary, before the run-log tail finishes. The atomic settle marks the
       // host-observed orderly completion in one broker step, so a gateway exit

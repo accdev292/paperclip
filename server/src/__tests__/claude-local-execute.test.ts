@@ -992,6 +992,58 @@ describe("claude execute", () => {
     }
   }, 10_000);
 
+  it("reports a sandbox stream the provider lost as a lost connection, not a timeout", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-execute-stream-lost-"));
+    const localWorkspace = path.join(root, "workspace");
+    const remoteWorkspace = path.join(root, "sandbox-workspace");
+    const binDir = path.join(root, "bin");
+    const commandPath = path.join(binDir, "claude");
+    const previousHome = process.env.HOME;
+    await fs.mkdir(localWorkspace, { recursive: true });
+    await fs.mkdir(remoteWorkspace, { recursive: true });
+    await fs.mkdir(binDir, { recursive: true });
+    await writeFakeClaudeCommand(commandPath);
+    process.env.HOME = root;
+    const lost = "[unavailable] the connection to sandbox sbx-1 ended before the stream completed: " +
+      "The sandbox could not be reached and its state is unknown";
+    const local = createLocalSandboxRunner();
+    const runner = {
+      execute: async (input: Parameters<typeof local.execute>[0]) => {
+        // The agent's CLI launch, wrapped for run-log streaming: E2B cuts its stream.
+        if ((input.args ?? []).some((arg) => arg.includes("status_file="))) {
+          return { exitCode: null, signal: null, timedOut: true, stdout: "", stderr: `${lost}\n`,
+            pid: null, startedAt: new Date().toISOString(), streamLost: { message: lost } };
+        }
+        return await local.execute(input);
+      },
+    };
+    try {
+      const result = await execute({
+        runId: "run-sandbox-stream-lost",
+        agent: { id: "agent-1", companyId: "company-1", name: "Claude Coder", adapterType: "claude_local", adapterConfig: { engine: "cli" } },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { engine: "cli", command: commandPath, cwd: localWorkspace, timeoutSec: 82_800, promptTemplate: "Work." },
+        context: {},
+        executionTarget: {
+          kind: "remote", transport: "sandbox", providerKey: "e2b", environmentId: "env-1", leaseId: "lease-1",
+          remoteCwd: remoteWorkspace, timeoutMs: 30_000, runner,
+        },
+        authToken: "run-jwt-token",
+        onLog: async () => {},
+      });
+
+      expect(result.timedOut).toBe(false);
+      expect(result.errorCode).toBe("remote_connection_lost");
+      expect(result.errorMessage).toMatch(/^Lost the connection to the remote environment after \d+s;/);
+      expect(result.errorMessage).toContain(lost);
+      expect(result.errorMessage).not.toContain("Timed out");
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it("omits --effort for sandbox-managed runs when the installed Claude CLI does not advertise it", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-execute-sandbox-effort-"));
     const { workspace, commandPath, capturePath, restore } = await setupExecuteEnv(root, {

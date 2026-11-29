@@ -180,6 +180,7 @@ import {
 import { withRecoveryContext } from "./status-only-context.js";
 import { currentRunFailureText } from "../native-runtime/native-exact-resume-failure.js";
 import { isAutomaticRecoverySuppressedByPauseHold } from "./pause-hold-guard.js";
+import { REMOTE_CONNECTION_LOST_ERROR_CODE } from "@paperclipai/adapter-utils/execution-target";
 import {
   collectDispositionRepairSourceState,
   readDispositionRepairDurableWaitingState,
@@ -541,6 +542,8 @@ const TRANSIENT_INFRA_CONTINUATION_ERROR_CODES = new Set<string>([
   "claude_transient_upstream",
   "provider_quota",
   "timeout",
+  // Recorded as `timeout` before the sandbox stream loss had its own code.
+  REMOTE_CONNECTION_LOST_ERROR_CODE,
   // The host lost run ownership before dispatch; no provider work began.
   CONTROLLER_LEASE_LOST_FAILURE_CODE,
 ]);

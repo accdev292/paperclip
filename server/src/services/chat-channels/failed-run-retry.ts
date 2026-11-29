@@ -15,6 +15,7 @@ import { selectTaskRetryInput, claimTaskRetryInput, settleTaskRetryInput, releas
 import { queuedCommentIdsFromWakePayload } from "../issue-queued-comment-queue.js";
 import { taskRetryMutationAllowed } from "../task-retry.js";
 import { z } from "zod";
+import { REMOTE_CONNECTION_LOST_ERROR_CODE } from "@paperclipai/adapter-utils/execution-target";
 import type { TaskRetryWakeAuthority } from "./github/task-retry-authorization.js";
 
 import {
@@ -827,6 +828,7 @@ export function createChatFailedRunRetry(db: Db, options: ChatFailedRunRetryOpti
             "adapter_exit_code",
             "process_exit",
             "timeout",
+            REMOTE_CONNECTION_LOST_ERROR_CODE,
           ].includes(failedRun.errorCode ?? "") ||
           (evidence.kind === "retry" && await isPreProviderChatFailure(tx, evidence.run))
         )) ||

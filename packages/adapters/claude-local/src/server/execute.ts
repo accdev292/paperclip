@@ -17,6 +17,8 @@ import {
   adapterExecutionTargetUsesPaperclipBridge,
   describeAdapterExecutionTarget,
   ensureAdapterExecutionTargetCommandResolvable,
+  formatRemoteConnectionLostMessage,
+  REMOTE_CONNECTION_LOST_ERROR_CODE,
   ensureAdapterExecutionTargetRuntimeCommandInstalled,
   prepareAdapterExecutionTargetRuntime,
   adapterExecutionTargetDuplexObservabilityRecorder,
@@ -1033,6 +1035,28 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         errorCode: "timeout",
         errorMeta,
         clearSession: Boolean(opts.clearSessionOnMissingSession),
+      };
+    }
+
+    if (proc.errorCode === REMOTE_CONNECTION_LOST_ERROR_CODE) {
+      return {
+        exitCode: proc.exitCode,
+        signal: proc.signal,
+        timedOut: false,
+        usageComplete: parsedStream.resultJson !== null,
+        usage: parsedStream.usage ?? undefined,
+        usageBasis: "per_run",
+        provider: "anthropic",
+        biller: isBedrockAuth(effectiveEnv) ? "aws_bedrock" : "anthropic",
+        model: Object.keys(parseObject(parsedStream.resultJson?.modelUsage)).length > 1 ? "mixed" : parsedStream.model || model,
+        usageByModel: claudeModelReceipts(parsedStream.resultJson?.modelUsage),
+        billingType,
+        costUsd: parsedStream.costUsd,
+        errorMessage: formatRemoteConnectionLostMessage(proc),
+        errorCode: REMOTE_CONNECTION_LOST_ERROR_CODE,
+        errorMeta,
+        clearSession: Boolean(opts.clearSessionOnMissingSession),
+        resultJson: { stdout: proc.stdout, stderr: proc.stderr },
       };
     }
 

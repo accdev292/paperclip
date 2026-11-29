@@ -149,6 +149,19 @@ kernel then kills the tool command first, and Claude sees a failed command
 sandbox confirms the install. An operator `CLAUDE_CODE_SHELL_PREFIX` in the
 adapter env is kept, and no script is installed.
 
+## Lost sandbox connection
+
+A sandbox provider can lose the stream of the Claude command while the sandbox
+and the command keep running. E2B's proxy does this (`the connection to sandbox
+… ended before the stream completed`), and the provider reports it as
+`streamLost` instead of a timeout. The run then fails with the error code
+`remote_connection_lost` and the message `Lost the connection to the remote
+environment after <time>; the command may still have been running there, so
+this is not a timeout.`, followed by the provider's full message, which the run
+log also shows. The stop reason is `remote_connection_lost`, not `timeout`.
+Paperclip retries the run with the same bounded transient retry that it gave
+this case when it surfaced as `timed_out`.
+
 For manual local CLI usage outside heartbeat runs (for example running as `claudecoder` directly), use:
 
 ```sh
