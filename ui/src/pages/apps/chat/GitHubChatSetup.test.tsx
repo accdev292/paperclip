@@ -92,7 +92,7 @@ vi.mock("@/api/githubChat", () => ({
   },
 }));
 vi.mock("@/api/tools", () => ({
-  toolsApi: { startCloudConnectorEnrollment: vi.fn() },
+  toolsApi: { startCloudConnectorEnrollment: vi.fn(), getCloudConnectorEnrollment: vi.fn() },
 }));
 vi.mock("@/lib/clipboard", () => ({ copyTextToClipboard: vi.fn() }));
 
@@ -548,6 +548,20 @@ describe("GitHub App wizard", () => {
     await act(async () => button!.click());
     await settle();
   }
+  it("does not offer Paperclip Cloud when the instance turned it off", async () => {
+    vi.mocked(githubChatApi.advance).mockResolvedValue({ endpointId: "draft-1", state: "enrollment" });
+    vi.mocked(toolsApi.getCloudConnectorEnrollment).mockResolvedValue({ configured: false, status: "not_configured",
+      disabled: true, brokerBaseUrl: "https://gateway.example", instanceId: null, environment: "production", origins: [] });
+    try {
+      await render("purpose=chat&resume=draft-1");
+      expect(Array.from(document.querySelectorAll("button")).some((button) => button.textContent === "Connect Paperclip Cloud")).toBe(false);
+      expect(container.textContent).toContain("Paperclip Cloud is turned off on this instance");
+      expect(toolsApi.startCloudConnectorEnrollment).not.toHaveBeenCalled();
+    } finally {
+      // clearAllMocks keeps implementations; the next test expects the default.
+      vi.mocked(toolsApi.getCloudConnectorEnrollment).mockReset();
+    }
+  });
   it("binds Cloud enrollment return to the same draft without a duplicated company prefix", async () => {
     vi.mocked(githubChatApi.advance).mockResolvedValue({ endpointId: "draft-1", state: "enrollment" });
     vi.mocked(toolsApi.startCloudConnectorEnrollment).mockResolvedValue({ configured: false, status: "pending", brokerBaseUrl: "https://gateway.example", instanceId: "instance-1", environment: "staging", origins: [] });

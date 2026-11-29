@@ -155,6 +155,12 @@ export function GitHubChatSetup() {
     staleTime: 30_000,
   });
   const connectedBotsView = useQueryView(connectedBots);
+  // The same query key as the connection setup flow, so both share one read.
+  const cloudEnrollment = useQuery({
+    queryKey: ["cloud-connector", "enrollment"],
+    queryFn: () => toolsApi.getCloudConnectorEnrollment(),
+    enabled: state?.state === "enrollment",
+  });
   const setupReadFailure = accountsView.kind === "error" ? accountsView
     : !identityOnly && progressView.kind === "error" ? progressView : null;
   const organizations = new Map<string, string>();
@@ -535,6 +541,16 @@ export function GitHubChatSetup() {
               <ExternalLink className="size-3" />
             </a>
           )}
+          {footer()}
+        </>
+      ) : state?.state === "enrollment" && cloudEnrollment.data?.disabled ? (
+        <>
+          {/* PAPERCLIP_CLOUD_CONNECTOR_DISABLED: the server refuses enrollment. */}
+          <p role="status" className="text-sm">
+            Paperclip Cloud is turned off on this instance, so it cannot
+            deliver GitHub events here. GitHub needs to reach this instance at
+            a public HTTPS address.
+          </p>
           {footer()}
         </>
       ) : state?.state === "enrollment" ? (

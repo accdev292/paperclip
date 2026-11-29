@@ -1644,6 +1644,21 @@ describe("AppsConnect — Connect with a link (M4 frame)", () => {
     expect(mockNavigate).not.toHaveBeenCalledWith("/apps/connect", { replace: true });
   });
 
+  it("does not offer Cloud registration for Gmail when the instance turned Paperclip Cloud off", async () => {
+    mockParams.appKey = "gmail";
+    listGalleryMock.mockResolvedValue({ apps: [customerOwnedApp(GMAIL)] });
+    getCloudConnectorEnrollmentMock.mockResolvedValue({ ...unconfiguredConnectorEnrollment(), disabled: true });
+
+    await render();
+    await passAccessStep();
+
+    expect(buttonByText("Connect with Paperclip")).toBeFalsy();
+    expect(container.textContent).not.toContain("You must connect this instance to Paperclip");
+    expect(container.textContent).toContain("Gmail sign-in through Paperclip is turned off on this instance.");
+    expect(buttonByText("Try again")).toBeFalsy();
+    expect(startCloudConnectorEnrollmentMock).not.toHaveBeenCalled();
+  });
+
   it("prompts for one-time Cloud registration inside Gmail when managed methods are not yet advertised", async () => {
     mockParams.appKey = "gmail";
     listGalleryMock.mockResolvedValue({

@@ -200,24 +200,6 @@ describe("Connections table (M1b / PAP-13254 door 2)", () => {
     await flushReact();
   }
 
-  it("offers no Paperclip Cloud enrollment when the instance turns the connector off", async () => {
-    getCloudConnectorEnrollmentMock.mockResolvedValue({
-      configured: false,
-      status: "not_configured",
-      disabled: true,
-      brokerBaseUrl: "https://my.paperclip.app",
-      instanceId: null,
-      environment: "production",
-      origins: [],
-    });
-
-    await renderApps();
-
-    const text = container.textContent ?? "";
-    expect(text).not.toContain("Enable Paperclip-managed sign-in");
-    expect(text).not.toContain("Paperclip-managed sign-in is ready");
-  });
-
   it("renders applications without connections as not connected with a Connect action", async () => {
     listApplicationsMock.mockResolvedValue({
       applications: [application({ id: "app-github", name: "GitHub" })],

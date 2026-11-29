@@ -2291,12 +2291,15 @@ function StandardConnectionSetupFlow({
     && (directOAuthEntry || oauthPhase !== "entry"),
   );
 
+  // PAPERCLIP_CLOUD_CONNECTOR_DISABLED: the server refuses enrollment, so
+  // explain the missing managed method instead of offering registration.
+  const managedConnectorDisabled = connectorEnrollmentQuery.data?.disabled === true;
   const managedConnectorUnavailable = Boolean(
     step === "key"
     && entry
     && requestedDefinitionUsesManagedConnector
     && !entryAdvertisesManagedConnector
-    && connectorEnrollmentQuery.data?.configured === true
+    && (connectorEnrollmentQuery.data?.configured === true || managedConnectorDisabled)
   );
 
   const showConnectorEnrollmentStep = Boolean(
@@ -2307,7 +2310,7 @@ function StandardConnectionSetupFlow({
     && (
       connectorEnrollmentQuery.isLoading
       || connectorEnrollmentView.kind === "error"
-      || connectorEnrollmentQuery.data?.configured !== true
+      || (connectorEnrollmentQuery.data?.configured !== true && !managedConnectorDisabled)
     )
   );
 
@@ -2604,7 +2607,9 @@ function StandardConnectionSetupFlow({
         <div className="mx-auto max-w-xl rounded-xl border border-border bg-card p-6">
           <h2 className="text-lg font-semibold text-foreground">{entry.name} sign-in is unavailable</h2>
           <p className="mt-2 text-sm text-muted-foreground">
-            This instance is connected to Paperclip, but {entry.name} sign-in is not currently available. Try again shortly or contact your instance administrator.
+            {managedConnectorDisabled
+              ? `${entry.name} sign-in through Paperclip is turned off on this instance.`
+              : `This instance is connected to Paperclip, but ${entry.name} sign-in is not currently available. Try again shortly or contact your instance administrator.`}
           </p>
           {customOAuthMethod ? (
             <Button type="button" variant="link" className="mt-4 h-auto p-0 text-xs" onClick={() => setConnectionMethodKey(customOAuthMethod.key)}>
@@ -2613,10 +2618,12 @@ function StandardConnectionSetupFlow({
           ) : null}
           <div className="mt-6 flex items-center justify-between gap-3">
             <Button type="button" variant="ghost" onClick={backToGallery}>Back</Button>
-            <Button type="button" disabled={galleryQuery.isFetching} onClick={() => void galleryQuery.refetch()}>
-              {galleryQuery.isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
-              Try again
-            </Button>
+            {managedConnectorDisabled ? null : (
+              <Button type="button" disabled={galleryQuery.isFetching} onClick={() => void galleryQuery.refetch()}>
+                {galleryQuery.isFetching ? <Loader2 className="h-4 w-4 animate-spin" /> : null}
+                Try again
+              </Button>
+            )}
           </div>
         </div>
       ) : step === "key" && entry && showConnectorEnrollmentStep ? (
