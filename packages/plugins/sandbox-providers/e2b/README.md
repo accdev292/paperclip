@@ -22,6 +22,10 @@ Configure E2B from `Instance Settings -> Environments`, not from the plugin's pl
 - When you save an environment, Paperclip stores pasted API keys as company secrets.
 - `E2B_API_KEY` is an optional host-level fallback when an environment omits the key, but the host passes it to the plugin worker only for `@paperclipai/plugin-e2b` installed from npm or from a bundled plugin folder (`buildPluginWorkerEnv`, `server/src/services/plugin-loader.ts`). A build of this package installed from any other local path never sees it: every environment needs its own key, and one without it fails with "This E2B environment has no API key".
 
+## Command results
+
+`onEnvironmentExecute` runs a command with `sandbox.commands.run` and returns its exit code and output. A command that exceeds its `timeoutMs` returns `timedOut: true` with the output that arrived. E2B can also end the command's stream while the sandbox and the command keep running: its proxy answers `the connection to sandbox … ended before the stream completed`, and the SDK raises `SandboxUnreachableError`, a subclass of `TimeoutError`. That case returns `streamLost: { message }` with E2B's full message, so the host can tell it from a timeout; the other fields stay as before (`timedOut: true`), so an older host handles it as it did.
+
 ## Lease teardown
 
 Paperclip treats a cancelled remote run as stopped only when the provider confirms it, so every teardown hook returns a receipt or throws:

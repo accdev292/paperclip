@@ -6,7 +6,7 @@ const mockConnect = vi.hoisted(() => vi.fn());
 const mockKill = vi.hoisted(() => vi.fn());
 const mockGetInfo = vi.hoisted(() => vi.fn());
 const mockPause = vi.hoisted(() => vi.fn());
-const { MockCommandExitError, MockSandboxNotFoundError, MockTimeoutError } = vi.hoisted(() => {
+const { MockCommandExitError, MockSandboxNotFoundError, MockTimeoutError, MockSandboxUnreachableError } = vi.hoisted(() => {
   class MockCommandExitError extends Error {
     exitCode: number;
     stdout: string;
@@ -32,13 +32,15 @@ const { MockCommandExitError, MockSandboxNotFoundError, MockTimeoutError } = vi.
       this.result = streams.nested ? { stdout: streams.stdout, stderr: streams.stderr } : undefined;
     }
   }
-  return { MockCommandExitError, MockSandboxNotFoundError, MockTimeoutError };
+  class MockSandboxUnreachableError extends MockTimeoutError {}
+  return { MockCommandExitError, MockSandboxNotFoundError, MockTimeoutError, MockSandboxUnreachableError };
 });
 
 vi.mock("e2b", () => ({
   CommandExitError: MockCommandExitError,
   SandboxNotFoundError: MockSandboxNotFoundError,
   TimeoutError: MockTimeoutError,
+  SandboxUnreachableError: MockSandboxUnreachableError,
   Sandbox: {
     create: mockCreate,
     connect: mockConnect,
@@ -521,6 +523,39 @@ describe("E2B sandbox provider plugin", () => {
       timedOut: true,
       stdout: "partial stdout\n",
       stderr: "partial stderr\ncommand timed out\n",
+    });
+  });
+
+  it("reports a stream that E2B lost as streamLost, keeping the fields an older host reads", async () => {
+    const sandbox = createMockSandbox();
+    const lost = "[unavailable] the connection to sandbox sandbox-123 ended before the stream completed: " +
+      "The sandbox could not be reached and its state is unknown";
+    sandbox.commands.run.mockImplementation(async (command: string, options?: { background?: boolean }) => {
+      if (options?.background) return sandbox.handle;
+      if (command === "pwd") return { exitCode: 0, stdout: "/home/user\n", stderr: "" };
+      throw new MockSandboxUnreachableError(lost, { stdout: "partial stdout\n", stderr: "partial stderr\n" });
+    });
+    mockConnect.mockResolvedValue(sandbox);
+
+    const result = await plugin.definition.onEnvironmentExecute?.({
+      driverKey: "e2b",
+      companyId: "company-1",
+      environmentId: "env-1",
+      config: { template: "base", apiKey: "resolved-key", timeoutMs: 300000, reuseLease: false },
+      lease: { providerLeaseId: "sandbox-123", metadata: {} },
+      command: "claude",
+      args: ["--print"],
+      cwd: "/workspace",
+      env: {},
+      timeoutMs: 82_800_000,
+    });
+
+    expect(result).toEqual({
+      exitCode: null,
+      timedOut: true,
+      stdout: "partial stdout\n",
+      stderr: `partial stderr\n${lost}\n`,
+      streamLost: { message: lost },
     });
   });
 

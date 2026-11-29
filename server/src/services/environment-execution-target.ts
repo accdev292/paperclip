@@ -610,6 +610,9 @@ export async function resolveEnvironmentExecutionTarget(input: {
                   startedAt,
                   finishedAt,
                   durationMs,
+                  ...(typeof result.streamLost?.message === "string"
+                    ? { streamLost: { message: result.streamLost.message } }
+                    : {}),
                 };
               } finally {
                 if (span) {

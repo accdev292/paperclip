@@ -796,6 +796,24 @@ describe("resolveEnvironmentExecutionTarget", () => {
     ]);
   });
 
+  it("carries a provider-reported stream loss to the runner result, and nothing when there is none", async () => {
+    const { tracer } = createRecordingExecTracer();
+    const lost = "the connection to sandbox sbx-1 ended before the stream completed";
+    const results = [
+      { exitCode: null, signal: null, timedOut: true, stdout: "partial", stderr: lost, streamLost: { message: lost } },
+      { exitCode: 0, signal: null, timedOut: false, stdout: "ok", stderr: "" },
+    ];
+    const runner = await runnerWithExecute({
+      provider: "e2b",
+      tracer,
+      execute: async () => results.shift(),
+    }) as { execute(input: unknown): Promise<Record<string, unknown>> };
+    const lostResult = await runner.execute({ command: "claude" });
+    expect(lostResult).toMatchObject({ exitCode: null, timedOut: true, stdout: "partial", streamLost: { message: lost } });
+    const cleanResult = await runner.execute({ command: "claude" });
+    expect(cleanResult).not.toHaveProperty("streamLost");
+  });
+
   it("sets the provider duration attributes from finite Daytona-shaped metadata", async () => {
     const { tracer, spans } = createRecordingExecTracer();
     const runner = await runnerFor({

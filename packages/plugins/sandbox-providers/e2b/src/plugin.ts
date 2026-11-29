@@ -4,6 +4,7 @@ import {
   CommandExitError,
   Sandbox,
   SandboxNotFoundError,
+  SandboxUnreachableError,
   TimeoutError,
 } from "e2b";
 import { definePlugin } from "@paperclipai/plugin-sdk";
@@ -555,6 +556,13 @@ const plugin = definePlugin({
           stdout: error.stdout,
           stderr: error.stderr,
         };
+      }
+      // E2B's proxy can end a command's stream while the sandbox and the
+      // command keep running ("the connection to sandbox … ended before the
+      // stream completed"). The SDK makes that a TimeoutError subclass, so it is
+      // told apart first. The other fields stay as before for older hosts.
+      if (error instanceof SandboxUnreachableError) {
+        return { ...buildTimeoutExecuteResult(error), streamLost: { message: error.message.trim() } };
       }
       if (error instanceof TimeoutError) {
         return buildTimeoutExecuteResult(error);

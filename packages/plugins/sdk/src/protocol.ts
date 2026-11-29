@@ -777,6 +777,16 @@ export interface PluginEnvironmentExecuteResult {
   stdout: string;
   stderr: string;
   metadata?: Record<string, unknown>;
+  /**
+   * Set when the provider lost the command's output stream before the command
+   * ended, so the command may still be running in the environment: it is not a
+   * timeout and not an exit. `message` is what the provider reported, in full.
+   * `stdout` and `stderr` hold only what arrived before the loss. A provider
+   * keeps the other fields as it reported this case before the field existed
+   * (for example `timedOut: true`), so a host that predates it handles the run
+   * as before; a host that reads it handles the loss instead.
+   */
+  streamLost?: { message: string };
 }
 
 /**

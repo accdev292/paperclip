@@ -66,6 +66,10 @@ export interface RunProcessResult {
   // duplex control channel died before a clean completion.
   errorCode?: string | null;
   terminalResultCleanup?: TerminalResultCleanupEvidence | null;
+  // A sandbox provider lost the command's output stream before the command
+  // ended (`PluginEnvironmentExecuteResult.streamLost`): the command may still
+  // be running remotely. Absent on every other producer.
+  streamLost?: { message: string };
 }
 
 export interface TerminalResultCleanupOptions {

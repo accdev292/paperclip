@@ -7,6 +7,9 @@ declare module "e2b" {
 
   export class SandboxNotFoundError extends Error {}
   export class TimeoutError extends Error {}
+  /** The sandbox could not be reached and its state is unknown, e.g. the
+   * connection to it was lost mid-stream while it was still running. */
+  export class SandboxUnreachableError extends TimeoutError {}
 
   export interface SandboxRunResult {
     exitCode: number;
