@@ -465,6 +465,12 @@ export async function ensureManagedProjectWorkspace(input: {
       cwd = `${cwd}-${createHash("sha256").update(input.repoUrl).digest("hex").slice(0, 12)}`;
     }
   }
+  // Lock order: the project's source lock, then this map. Materializing takes that lock
+  // first, so an attempt registered without it can sit waiting for it while the scope
+  // that holds it awaits the attempt here, a cycle neither PostgreSQL nor Node detects.
+  // The hash-suffixed path is in the same project directory and has the same key.
+  // Outside a source scope this is a no-op.
+  await retainCurrentWorkspaceSource(cwd);
   const inFlight = managedCheckoutMaterializations.get(cwd);
   if (inFlight) {
     await inFlight;

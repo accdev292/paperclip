@@ -2940,7 +2940,12 @@ owns managed checkout materialization, workspace validation and reuse, reference
 project resolution, and session/workspace configuration freshness. Its
 `createHeartbeatWorkspaceResolver(db)` factory binds the run workspace resolvers
 to a service's database. The checkout single-flight map stays at module scope so
-all service instances share in-flight materialization. Existing public helpers
+all service instances share in-flight materialization. Inside a source scope,
+`ensureManagedProjectWorkspace` takes the project's source lock before it looks
+up or registers an in-flight checkout, because materializing takes that lock
+first. A preparation that holds the lock therefore never waits on a checkout
+that is itself waiting for the lock, as when another task's primary repository
+is one of this task's other project repositories. Existing public helpers
 and the workspace validation error class remain available from `heartbeat.ts`.
 Keep workspace policy changes separate from scheduling and run execution changes.
 
