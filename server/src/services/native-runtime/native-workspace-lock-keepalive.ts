@@ -2,10 +2,12 @@ import { setTimeout } from "node:timers/promises";
 import { sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 
+/** `onProbeFailure` hears of a keepalive query that fails while `work` still runs. */
 export async function withWorkspaceLockKeepalive<T>(
   lock: Pick<Db, "execute">,
   idleTimeoutMs: number,
   work: () => Promise<T>,
+  onProbeFailure?: (error: unknown) => void,
 ): Promise<T> {
   if (!Number.isFinite(idleTimeoutMs) || idleTimeoutMs <= 0) return work();
   const stop = new AbortController();
@@ -15,7 +17,10 @@ export async function withWorkspaceLockKeepalive<T>(
       await setTimeout(interval, undefined, { signal: stop.signal, ref: false });
       await lock.execute(sql`select 1`);
     }
-  })().catch(() => undefined);
+  })().catch((error: unknown) => {
+    // Once the work has ended, an aborted sleep or a failed last probe is not a failure.
+    if (!stop.signal.aborted) onProbeFailure?.(error);
+  });
   try {
     return await work();
   } finally {

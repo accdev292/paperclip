@@ -69,3 +69,31 @@ it("preserves the work error when its keepalive query fails", async () => {
   await setImmediate();
   expect(execute).toHaveBeenCalledOnce();
 });
+
+it("reports a keepalive query that fails while the work still runs", async () => {
+  const failure = new Error("connection lost");
+  const execute = vi.fn(async () => { throw failure; });
+  let report!: (error: unknown) => void;
+  const reported = new Promise<unknown>(resolve => { report = resolve; });
+  await expect(withWorkspaceLockKeepalive({ execute } as unknown as Db, 3, () => reported, report)).resolves.toBe(failure);
+  expect(execute).toHaveBeenCalledOnce();
+});
+
+it("does not report a probe that fails after the work has finished", async () => {
+  let entered!: () => void, fail!: (error: Error) => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  const execute = vi.fn(() => {
+    entered();
+    return new Promise((_, reject) => { fail = reject; });
+  });
+  const report = vi.fn();
+  const result = withWorkspaceLockKeepalive({ execute } as unknown as Db, 3, async () => {
+    await started;
+    return 42;
+  }, report);
+  await started;
+  await setImmediate();
+  fail(new Error("connection closed"));
+  await expect(result).resolves.toBe(42);
+  expect(report).not.toHaveBeenCalled();
+});

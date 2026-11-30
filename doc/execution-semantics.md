@@ -1239,8 +1239,14 @@ Workspace source preparation keeps its dedicated advisory-lock connection active
 while authorization and filesystem work use other connections. Keepalive queries
 follow the configured idle-transaction timeout without changing that setting.
 Preparation retains source exclusion until its work and any in-flight keepalive
-query finish. Ordinary pool reads remain available, including with a one-slot pool.
-This does not authorize replay after a connection failure or bypass admission gates.
+query finish. If that connection closes, or one of its lock or keepalive queries
+fails, before the work finishes, the scope is lost at once: the work's later source
+retains, held-source checks and joined source locks fail with
+`workspace_source_scope_lost` instead of continuing without exclusion. Work that
+outlives the scope's own work, such as a timer it armed, still runs unscoped and
+takes its own source locks. Ordinary pool reads remain available, including with a
+one-slot pool. This does not authorize replay after a connection failure or bypass
+admission gates.
 
 Repository discovery distinguishes an ordinary folder from a failed Git read.
 A timeout, full scan queue, cancellation, output limit, or Git failure must keep

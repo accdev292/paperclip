@@ -8,16 +8,29 @@ import { readWorkspaceGitSourceRoots } from "./workspace-git-source-roots.js";
 import { withWorkspaceLockKeepalive } from "./native-runtime/native-workspace-lock-keepalive.js";
 
 type SourceTransaction = Parameters<Parameters<Db["transaction"]>[0]>[0];
-type SourceLockScope = { db: Db; companyId: string; keys: Set<string>; transaction: SourceTransaction; active: boolean };
+type SourceLockScope = {
+  db: Db; companyId: string; keys: Set<string>; transaction: SourceTransaction; active: boolean;
+  lost?: { cause: unknown };
+};
 const sourceLocks = new AsyncLocalStorage<SourceLockScope>();
 export class IsolatedRepositorySourceBusy extends Error {}
+/** The scope's transaction failed or its connection closed while its work still ran. */
+export class WorkspaceSourceScopeLost extends Error {}
 
 // Timers and detached promises keep the async context that created them, so
 // work can see a scope whose transaction has committed and whose dedicated
-// connection is closed. Only a live scope holds locks.
+// connection is closed. Only a live scope holds locks. A scope that lost its
+// transaction before its work finished holds none either, but that work still
+// counts on them, so it fails instead of carrying on without exclusion.
 function heldScope(): SourceLockScope | undefined {
   const scope = sourceLocks.getStore();
-  return scope?.active ? scope : undefined;
+  if (!scope?.active) return undefined;
+  if (scope.lost) throw new WorkspaceSourceScopeLost("workspace_source_scope_lost", { cause: scope.lost.cause });
+  return scope;
+}
+
+function loseScope(scope: SourceLockScope, cause: unknown) {
+  if (scope.active) scope.lost ??= { cause };
 }
 
 /** Acquires source locks in a new owner scope and ignores an inherited one.
@@ -49,7 +62,9 @@ export async function withWorkspaceSourceLocks<T>(db: Db,
       if (scope.keys.has(key)) continue;
       const lock = nonblocking ? sql`pg_try_advisory_xact_lock(hashtextextended(${key}, 0))`
         : sql`pg_advisory_xact_lock(hashtextextended(${key}, 0))`;
-      const rows = await scope.transaction.execute(sql`select ${lock} as acquired`);
+      // A failed lock statement aborts the transaction: it can neither lock nor commit.
+      const rows = await scope.transaction.execute(sql`select ${lock} as acquired`)
+        .catch((error: unknown) => { loseScope(scope, error); throw error; });
       if (nonblocking && !rows[0]?.acquired) throw new IsolatedRepositorySourceBusy("workspace_source_busy");
       scope.keys.add(key);
     }
@@ -62,16 +77,23 @@ export async function withWorkspaceSourceLocks<T>(db: Db,
     await acquire(held, !onlyProjectKeys || alreadyHasProject);
     return action(held.transaction);
   }
+  let owned: SourceLockScope | undefined;
   return withDedicatedDbConnection(db, connection => connection.transaction(async transaction => {
     const scope: SourceLockScope = { db, companyId: input.companyId, transaction, keys: new Set<string>(), active: true };
+    owned = scope;
     try {
       await acquire(scope, tryOnly);
       const rows = await transaction.execute(sql`select setting::bigint as idle_timeout_ms from pg_settings where name = 'idle_in_transaction_session_timeout'`);
       return await withWorkspaceLockKeepalive(transaction, Number(rows[0]?.idle_timeout_ms),
-        () => sourceLocks.run(scope, () => action(transaction)));
+        () => sourceLocks.run(scope, () => action(transaction)), error => loseScope(scope, error));
     } finally {
       scope.active = false;
     }
+  }).catch((error: unknown) => {
+    // postgres.js rejects the transaction as soon as its connection closes,
+    // without waiting for this callback: the work may still be running.
+    if (owned) loseScope(owned, error);
+    throw error;
   }));
 }
 
