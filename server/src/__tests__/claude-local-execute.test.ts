@@ -1057,6 +1057,7 @@ describe("claude execute", () => {
     await writeFakeClaudeCommand(commandPath);
     process.env.HOME = root;
     const lost = "[unknown] terminated: The sandbox could not be reached and its health probe failed too";
+    const bridgePidFile = path.join(remoteWorkspace, ".paperclip-runtime", "claude", "paperclip-bridge", "queue", "server.pid");
     const local = createLocalSandboxRunner();
     let gone = false;
     let askedByTheRestore = 0;
@@ -1098,7 +1099,16 @@ describe("claude execute", () => {
       expect(result.errorMessage).toContain("The environment then stopped answering");
       expect(logs.join("")).toContain("Not restoring the workspace: the environment stopped answering");
       expect(askedByTheRestore).toBe(0);
+      // The bridge is still there for the `finally` to stop.
+      expect(await fs.readFile(bridgePidFile, "utf8")).toMatch(/^\d+\s*$/);
     } finally {
+      // The adapter cannot stop the callback bridge of a sandbox that no longer
+      // answers. Here that sandbox is this machine: without this, every run of
+      // the test leaves the bridge server running.
+      const bridgePid = Number.parseInt(await fs.readFile(bridgePidFile, "utf8").catch(() => ""), 10);
+      if (bridgePid > 0) {
+        try { process.kill(bridgePid); } catch { /* already gone */ }
+      }
       if (previousHome === undefined) delete process.env.HOME;
       else process.env.HOME = previousHome;
       await fs.rm(root, { recursive: true, force: true });
