@@ -1044,6 +1044,67 @@ describe("claude execute", () => {
     }
   }, 30_000);
 
+  it("keeps the lost connection as the run's result when the sandbox then answers nothing", async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-execute-sandbox-gone-"));
+    const localWorkspace = path.join(root, "workspace");
+    const remoteWorkspace = path.join(root, "sandbox-workspace");
+    const binDir = path.join(root, "bin");
+    const commandPath = path.join(binDir, "claude");
+    const previousHome = process.env.HOME;
+    await fs.mkdir(localWorkspace, { recursive: true });
+    await fs.mkdir(remoteWorkspace, { recursive: true });
+    await fs.mkdir(binDir, { recursive: true });
+    await writeFakeClaudeCommand(commandPath);
+    process.env.HOME = root;
+    const lost = "[unknown] terminated: The sandbox could not be reached and its health probe failed too";
+    const local = createLocalSandboxRunner();
+    let gone = false;
+    let askedByTheRestore = 0;
+    const logs: string[] = [];
+    const runner = {
+      execute: async (input: Parameters<typeof local.execute>[0]) => {
+        if (gone) {
+          // The adapter logs this line right before it restores the workspace.
+          if (logs.some((line) => line.includes("Restoring workspace changes from"))) askedByTheRestore += 1;
+          throw new Error("[canceled] Request handshake timed out after 60000ms");
+        }
+        if ((input.args ?? []).some((arg) => arg.includes("status_file="))) {
+          gone = true;
+          return { exitCode: null, signal: null, timedOut: true, stdout: "", stderr: `${lost}\n`,
+            pid: null, startedAt: new Date().toISOString(), streamLost: { message: lost } };
+        }
+        return await local.execute(input);
+      },
+    };
+    try {
+      // Before, the workspace restore of the adapter's `finally` threw there,
+      // and the run ended `adapter_failed` with that command as its error.
+      const result = await execute({
+        runId: "run-sandbox-gone",
+        agent: { id: "agent-1", companyId: "company-1", name: "Claude Coder", adapterType: "claude_local", adapterConfig: { engine: "cli" } },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { engine: "cli", command: commandPath, cwd: localWorkspace, timeoutSec: 82_800, promptTemplate: "Work." },
+        context: {},
+        executionTarget: {
+          kind: "remote", transport: "sandbox", providerKey: "e2b", environmentId: "env-1", leaseId: "lease-1",
+          remoteCwd: remoteWorkspace, timeoutMs: 30_000, runner,
+        },
+        authToken: "run-jwt-token",
+        onLog: async (_stream, chunk) => { logs.push(chunk); },
+      });
+
+      expect(result.timedOut).toBe(false);
+      expect(result.errorCode).toBe("remote_connection_lost");
+      expect(result.errorMessage).toContain("The environment then stopped answering");
+      expect(logs.join("")).toContain("Not restoring the workspace: the environment stopped answering");
+      expect(askedByTheRestore).toBe(0);
+    } finally {
+      if (previousHome === undefined) delete process.env.HOME;
+      else process.env.HOME = previousHome;
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
   it("omits --effort for sandbox-managed runs when the installed Claude CLI does not advertise it", async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-claude-execute-sandbox-effort-"));
     const { workspace, commandPath, capturePath, restore } = await setupExecuteEnv(root, {

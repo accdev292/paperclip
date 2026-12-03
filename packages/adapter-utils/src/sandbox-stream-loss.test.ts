@@ -1,8 +1,9 @@
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
+  prepareAdapterExecutionTargetRuntime,
   REMOTE_CONNECTION_LOST_ERROR_CODE,
   runAdapterExecutionTargetProcess,
   type AdapterSandboxExecutionTarget,
@@ -310,5 +311,147 @@ describe("a sandbox command whose provider lost its stream", () => {
     // Besides the launch, only the tail's own reads: no state probe, no whole-file read, no stop.
     expect(scripts.slice(1).every((script) => script.includes("__PAPERCLIP_RUN_LOG_END__") && !script.includes("__PAPERCLIP_RUN_LOG_STATE__"))).toBe(true);
     expect(scripts.some((script) => script.includes("pgrep"))).toBe(false);
+  }, 20_000);
+});
+
+// What an adapter does around its command: stage the host workspace, run the
+// command, and restore the workspace in its `finally`, whatever the result.
+describe("the workspace of a sandbox whose command stream was lost", () => {
+  async function stageWorkspace(sandbox: LossySandbox, runId: string) {
+    const hostDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-stream-loss-host-"));
+    cleanups.push(() => rm(hostDir, { recursive: true, force: true }));
+    await writeFile(path.join(hostDir, "notes.txt"), "host bytes\n");
+    const remoteDir = path.posix.join(sandbox.rootDir, "workspace");
+    // A copy with its own cwd, as an adapter's runtime target is: same runner.
+    const target: AdapterSandboxExecutionTarget = { ...sandbox.target, remoteCwd: remoteDir };
+    const prepared = await prepareAdapterExecutionTargetRuntime({ runId, target, adapterKey: "test", workspaceLocalDir: hostDir });
+    return { hostDir, remoteDir, target, prepared };
+  }
+  const hostNotes = (staged: { hostDir: string }) => readFile(path.join(staged.hostDir, "notes.txt"), "utf8");
+  const answering = (sandbox: LossySandbox, onAsked: () => void) =>
+    async (command: Parameters<NonNullable<AdapterSandboxExecutionTarget["runner"]>["execute"]>[0]) => {
+      onAsked();
+      return await runChildProcess("stream-loss-answering", command.command === "sh" ? "/bin/sh" : command.command, command.args ?? [], {
+        cwd: command.cwd ?? sandbox.rootDir, env: command.env ?? {}, stdin: command.stdin, timeoutSec: 30, graceSec: 1,
+        onLog: async () => {},
+      });
+    };
+
+  it("is not asked of an environment that stopped answering", async () => {
+    const sandbox = await createLossySandbox({ loseWhen: (logs) => logs.stdout.includes("started") });
+    const staged = await stageWorkspace(sandbox, "run-restore-unreachable");
+    const execute = sandbox.target.runner!.execute;
+    let asked = 0;
+    sandbox.target.runner!.execute = async (command) => {
+      asked += 1;
+      const result = await execute(command);
+      if (result.streamLost) sandbox.unreachable = true;
+      return result;
+    };
+
+    const result = await runAdapterExecutionTargetProcess("run-restore-unreachable", staged.target, "/bin/sh",
+      ["-c", "echo started; sleep 30"], {
+        cwd: staged.remoteDir, env: {}, timeoutSec: 60, graceSec: 1, runLogTail: tailFor(sandbox), onLog: async () => {},
+      });
+    expect(result).toMatchObject({
+      errorCode: REMOTE_CONNECTION_LOST_ERROR_CODE,
+      streamLost: { followFailure: "unreachable" },
+    });
+
+    // Before, the restore ran its commands there under the run's own time
+    // limit. A sandbox that answers nothing fails them, and that error replaced
+    // the run's typed result; one that starts them and hangs held the run for
+    // as long as that limit (28 minutes in production, of 23 hours).
+    asked = 0;
+    const lines: string[] = [];
+    await staged.prepared.restoreWorkspace((line) => { lines.push(line); });
+    expect(asked).toBe(0);
+    expect(lines.join("")).toContain("the environment stopped answering");
+    expect(await hostNotes(staged)).toBe("host bytes\n");
+  }, 20_000);
+
+  it("is still brought back when the environment answers after the loss", async () => {
+    const sandbox = await createLossySandbox({ loseWhen: (logs) => logs.stdout.includes("written") });
+    const staged = await stageWorkspace(sandbox, "run-restore-vanished");
+    const execute = sandbox.target.runner!.execute;
+    let asked = 0;
+    sandbox.target.runner!.execute = async (command) => {
+      asked += 1;
+      const result = await execute(command);
+      if (result.streamLost && sandbox.mainPid) process.kill(-sandbox.mainPid, "SIGKILL");
+      return result;
+    };
+
+    const result = await runAdapterExecutionTargetProcess("run-restore-vanished", staged.target, "/bin/sh",
+      ["-c", "echo 'sandbox bytes' > notes.txt; echo written; sleep 30"], {
+        cwd: staged.remoteDir, env: {}, timeoutSec: 60, graceSec: 1, runLogTail: tailFor(sandbox), onLog: async () => {},
+      });
+    expect(result).toMatchObject({
+      errorCode: REMOTE_CONNECTION_LOST_ERROR_CODE,
+      streamLost: { followFailure: "vanished" },
+    });
+
+    asked = 0;
+    await staged.prepared.restoreWorkspace();
+    expect(asked).toBeGreaterThan(0);
+    expect(await hostNotes(staged)).toBe("sandbox bytes\n");
+  }, 20_000);
+
+  it("is still brought back when only the last read of a finished command failed", async () => {
+    const sandbox = await createLossySandbox({ loseWhen: (logs) => logs.stdout.includes("written") });
+    const staged = await stageWorkspace(sandbox, "run-restore-after-exit");
+    const execute = sandbox.target.runner!.execute;
+    let failWholeFileReads = true;
+    sandbox.target.runner!.execute = async (command) => {
+      // The read of a whole output file, once the command's status was seen.
+      if (failWholeFileReads && (command.args ?? []).some((arg) => arg.includes(`head -c ${1024 * 1024} | base64`))) {
+        throw new Error("one read failed");
+      }
+      return await execute(command);
+    };
+
+    const result = await runAdapterExecutionTargetProcess("run-restore-after-exit", staged.target, "/bin/sh",
+      ["-c", "echo 'sandbox bytes' > notes.txt; echo written; sleep 0.5"], {
+        cwd: staged.remoteDir, env: {}, timeoutSec: 60, graceSec: 1, runLogTail: tailFor(sandbox), onLog: async () => {},
+      });
+    expect(result).toMatchObject({
+      errorCode: REMOTE_CONNECTION_LOST_ERROR_CODE,
+      streamLost: { followFailure: "unreachable" },
+    });
+
+    failWholeFileReads = false;
+    await staged.prepared.restoreWorkspace();
+    expect(await hostNotes(staged)).toBe("sandbox bytes\n");
+  }, 20_000);
+
+  it("is brought back once a later command completes in that environment", async () => {
+    const sandbox = await createLossySandbox({ loseWhen: (logs) => logs.stdout.includes("started") });
+    const staged = await stageWorkspace(sandbox, "run-restore-recovered");
+    const execute = sandbox.target.runner!.execute;
+    sandbox.target.runner!.execute = async (command) => {
+      const result = await execute(command);
+      if (result.streamLost) sandbox.unreachable = true;
+      return result;
+    };
+    const lost = await runAdapterExecutionTargetProcess("run-restore-recovered", staged.target, "/bin/sh",
+      ["-c", "echo started; sleep 30"], {
+        cwd: staged.remoteDir, env: {}, timeoutSec: 60, graceSec: 1, runLogTail: tailFor(sandbox), onLog: async () => {},
+      });
+    expect(lost.streamLost).toMatchObject({ followFailure: "unreachable" });
+
+    // The same run launches again (an adapter's own retry) and this time the
+    // command completes: what it wrote must reach the host.
+    let asked = 0;
+    sandbox.target.runner!.execute = answering(sandbox, () => { asked += 1; });
+    const second = await runAdapterExecutionTargetProcess("run-restore-recovered", staged.target, "/bin/sh",
+      ["-c", "echo 'second attempt bytes' > notes.txt"], {
+        cwd: staged.remoteDir, env: {}, timeoutSec: 30, graceSec: 1, onLog: async () => {},
+      });
+    expect(second).toMatchObject({ exitCode: 0, timedOut: false });
+
+    asked = 0;
+    await staged.prepared.restoreWorkspace();
+    expect(asked).toBeGreaterThan(0);
+    expect(await hostNotes(staged)).toBe("second attempt bytes\n");
   }, 20_000);
 });

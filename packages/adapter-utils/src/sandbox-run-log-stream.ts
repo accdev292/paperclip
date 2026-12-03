@@ -62,7 +62,10 @@ export interface SandboxRunLogTailHandle {
 
 export type SandboxRunFollowOutcome =
   | { kind: "exited"; exitCode: number; stdout: string; stderr: string }
-  | { kind: "unreachable" | "vanished" | "deadline" | "cancelled" };
+  // `afterExit`: the sandbox answered until the command's exit status was read,
+  // and only the last read of its whole output failed.
+  | { kind: "unreachable"; afterExit?: true }
+  | { kind: "vanished" | "deadline" | "cancelled" };
 
 export interface SandboxRunLogTailFactory {
   create(): SandboxRunLogTailHandle;
@@ -423,7 +426,7 @@ export function createSandboxRunLogTailFactory(
               stderr: await readWholeFile(stderrLog),
             };
           } catch {
-            return { kind: "unreachable" };
+            return { kind: "unreachable", afterExit: true };
           }
         } finally {
           signal?.removeEventListener("abort", wake);

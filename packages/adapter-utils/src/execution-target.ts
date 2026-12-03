@@ -916,6 +916,17 @@ export async function resolveAdapterExecutionTargetCommandForLogs(
  */
 export const REMOTE_CONNECTION_LOST_ERROR_CODE = "remote_connection_lost";
 
+// The sandbox runners whose last command ended with the environment not
+// answering: `follow` gave up on it after its consecutive failed reads. An
+// adapter restores the workspace in its `finally` whatever the result, and the
+// restore runs its commands under the run's own time limit. A sandbox that
+// answers nothing fails them, and that error replaces the run's typed result;
+// one that still starts a command and then hangs holds the run for as long as
+// that limit. So the restore is not asked of such an environment. The runner is
+// created per run and shared by every copy of the run's target, and the mark
+// lasts only until the next command launched through it.
+const sandboxRunnersThatStoppedAnswering = new WeakSet<CommandManagedRuntimeRunner>();
+
 function formatElapsed(ms: number): string {
   const seconds = Math.max(0, Math.round(ms / 1000));
   if (seconds < 60) return `${seconds}s`;
@@ -1005,6 +1016,7 @@ export async function runAdapterExecutionTargetProcess(
 ): Promise<RunProcessResult> {
   if (target?.kind === "remote" && target.transport === "sandbox") {
     const runner = requireSandboxRunner(target);
+    sandboxRunnersThatStoppedAnswering.delete(runner);
     const env = sanitizeRemoteExecutionEnv(options.env);
     await options.onRuntimeProgress?.({
       phase: "adapter_startup",
@@ -1083,6 +1095,7 @@ export async function runAdapterExecutionTargetProcess(
           const { streamLost: _lost, ...rest } = result;
           return { ...rest, exitCode: null, signal: null, timedOut: true, durationMs: Date.now() - commandStartedAtMs };
         }
+        if (followed?.kind === "unreachable" && !followed.afterExit) sandboxRunnersThatStoppedAnswering.add(runner);
         const lost = remoteConnectionLostResult(result, {
           afterMs: lostAfterMs,
           durationMs: Date.now() - commandStartedAtMs,
@@ -1714,8 +1727,9 @@ export async function prepareAdapterExecutionTargetRuntime(input: {
     };
   }
 
+  const runner = requireSandboxRunner(target);
   const prepared = await prepareCommandManagedRuntime({
-    runner: requireSandboxRunner(target),
+    runner,
     spec: {
       providerKey: target.providerKey,
       shellCommand: target.shellCommand,
@@ -1764,7 +1778,14 @@ export async function prepareAdapterExecutionTargetRuntime(input: {
     additionalSourceFailures: prepared.additionalSourceFailures,
     workspaceSyncSnapshot: prepared.workspaceSyncSnapshot,
     cleanupWorkspaceSnapshot: prepared.cleanupWorkspaceSnapshot,
-    restoreWorkspace: prepared.restoreWorkspace,
+    restoreWorkspace: async (onProgress) => {
+      if (!sandboxRunnersThatStoppedAnswering.has(runner)) return await prepared.restoreWorkspace(onProgress);
+      // The restore releases the workspace snapshot when it ends; so does this.
+      await prepared.cleanupWorkspaceSnapshot();
+      await (onProgress ?? input.onProgress)?.(
+        "[paperclip] Not restoring the workspace: the environment stopped answering, so its changes stay there.\n",
+      );
+    },
   };
 }
 

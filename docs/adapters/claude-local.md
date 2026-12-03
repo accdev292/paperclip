@@ -174,6 +174,18 @@ the reason and the provider's message. The stop reason is
 same bounded transient retry that it gave this case when it surfaced as
 `timed_out`.
 
+When the sandbox stopped answering while Paperclip followed the command (its
+consecutive reads failed), the adapter does not restore the workspace from it
+at the end of the run. The changes left in that sandbox stay there, the run
+log says `Not restoring the workspace: the environment stopped answering`, and
+the retry starts from the host's workspace. A restore runs its commands under
+the run's `timeoutSec`: a sandbox that answers nothing fails them, and that
+error would replace the run's result; one that still starts a command and then
+hangs would hold the run for as long as that limit. The workspace is still
+restored when the command ended without its status, when only the last read of
+a finished command failed, when the run was cancelled, and once a later
+command of the same run completes in that sandbox.
+
 For manual local CLI usage outside heartbeat runs (for example running as `claudecoder` directly), use:
 
 ```sh
