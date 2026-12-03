@@ -4141,6 +4141,32 @@ export async function ensurePersistedExecutionWorkspaceAvailable(input: {
     });
     realized.warnings = [...repairWarnings, ...baseRefreshWarnings, ...baseDrift.warnings];
     realized.baseRefSha = refresh.baseRefSha ?? recordedBaseRefSha ?? baseDrift.branchBaseRefSha ?? baseDrift.currentBaseRefSha;
+    if (input.recorder) {
+      // The finalize barrier reads workspace operations only. Without a row
+      // from this run, the previous run's successful finalize stays the latest
+      // operation: dependents of an issue closed during this run would wake
+      // before this run saves its work. realizeExecutionWorkspace records the
+      // same row when it reuses a worktree.
+      await input.recorder.recordOperation({
+        phase: "worktree_prepare",
+        cwd: repoRoot,
+        metadata: {
+          repoRoot,
+          worktreePath: reuseWorktreePath,
+          branchName: realized.branchName,
+          baseRef: reuseBaseRef,
+          currentBaseRefSha: baseDrift.currentBaseRefSha,
+          branchBaseRefSha: baseDrift.branchBaseRefSha,
+          created: false,
+          reused: true,
+        },
+        run: async () => ({
+          status: "succeeded",
+          exitCode: 0,
+          system: `Reused persisted git worktree at ${reuseWorktreePath}\n`,
+        }),
+      });
+    }
     await input.afterSourceCopy?.(repoRoot, realized.worktreePath ?? cwd);
     await applyRestorePoint(repoRoot, realized.worktreePath ?? cwd);
     if (restoration && !restoration.contentsRestored) await restoreContents();

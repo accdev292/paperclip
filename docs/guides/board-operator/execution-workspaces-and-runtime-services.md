@@ -75,6 +75,15 @@ When a run reuses an isolated `git_worktree` whose base is a remote-tracking ref
 
 The move is recorded as a `worktree_prepare` workspace operation; a refused one is recorded as failed with Git's message, and the run goes ahead on the old base.
 
+### Dependents wait for a run that reuses a worktree
+
+A run records a `worktree_prepare` workspace operation before its agent starts, both when it creates its isolated `git_worktree` and when it reuses one that is already on disk (`metadata.created` or `metadata.reused`). Two readers depend on that row:
+
+- **The dependency barrier.** When the run closes its issue, the issue's dependents stay blocked until that run's `workspace_finalize` succeeds, and the issue is reported as pending finalize in their blocker readiness. They wake when the finalize ends.
+- **The confirmation accept gate.** A `request_confirmation` or `request_checkbox_confirmation` the run created cannot be accepted until that run's `workspace_finalize` has ended.
+
+A run that ends without a `workspace_finalize` (its process died, or its setup failed after the worktree was ready) leaves that row as the latest one. Its dependents then wait for the next successful finalize on that workspace, and its confirmations stay closed.
+
 ## Browser-reachable origins for OAuth QA
 
 A managed service that runs Paperclip itself needs one canonical origin for Better Auth and tool OAuth callbacks. Paperclip resolves that origin in this order:

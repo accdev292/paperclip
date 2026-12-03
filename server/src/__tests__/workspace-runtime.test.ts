@@ -2993,6 +2993,65 @@ process.stderr.write(${JSON.stringify(stderr)}, () => { process.exitCode = ${cod
     expect(actualHead).toBe(expectedHead);
   }, 15_000);
 
+  it("records a worktree_prepare operation when it reuses a persisted git worktree", async () => {
+    // The finalize barrier and the confirmation accept gate read workspace
+    // operations. A run that left none at its start would let the dependents
+    // of an issue it closes wake before that run saves its work.
+    const repoRoot = await createTempRepo();
+    const branchName = "PAP-455-reuse-persisted-worktree";
+    const worktreePath = path.join(repoRoot, ".paperclip", "worktrees", branchName);
+    await fs.mkdir(path.dirname(worktreePath), { recursive: true });
+    await runGit(repoRoot, ["worktree", "add", "-b", branchName, worktreePath, "HEAD"]);
+    const { recorder, operations } = createWorkspaceOperationRecorderDouble();
+    const input = {
+      base: {
+        baseCwd: repoRoot,
+        source: "project_primary" as const,
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        repoUrl: null,
+        repoRef: "HEAD",
+      },
+      workspace: {
+        id: "execution-workspace-1",
+        mode: "isolated_workspace",
+        strategyType: "git_worktree",
+        cwd: worktreePath,
+        providerRef: worktreePath,
+        projectId: "project-1",
+        projectWorkspaceId: "workspace-1",
+        repoUrl: null,
+        baseRef: "HEAD",
+        branchName,
+        metadata: RUNTIME_OWNED_GIT_BRANCH_METADATA,
+      },
+      issue: {
+        id: "issue-1",
+        identifier: "PAP-455",
+        title: "Reuse persisted worktree",
+      },
+      agent: {
+        id: "agent-1",
+        name: "Codex Coder",
+        companyId: "company-1",
+      },
+    };
+
+    const reused = await ensurePersistedExecutionWorkspaceAvailable({ ...input, recorder });
+
+    expect(reused?.cwd).toBe(worktreePath);
+    expect(operations.filter((operation) => operation.metadata?.reused === true)).toEqual([
+      expect.objectContaining({
+        phase: "worktree_prepare",
+        metadata: expect.objectContaining({ worktreePath, branchName, created: false, reused: true }),
+        result: expect.objectContaining({ status: "succeeded", exitCode: 0 }),
+      }),
+    ]);
+
+    // Callers outside a run (the workspace routes) pass no recorder.
+    await expect(ensurePersistedExecutionWorkspaceAvailable(input)).resolves.toMatchObject({ cwd: worktreePath });
+  }, 15_000);
+
   it("repairs a clean persisted git worktree branch mismatch when both branches point at the same commit", async () => {
     const repoRoot = await createTempRepo();
     const expectedBranch = "PAP-454-repair-clean-branch-mismatch";
