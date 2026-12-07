@@ -314,6 +314,7 @@ import {
   settleInterruptedNativeBootstrap,
   settleCancelledLegacyPreparation,
 } from "./legacy-execution-recovery.js";
+import { suppressedDispositionRepairStop } from "./run-cancellation.js";
 import { resumePauseInterruptedWork } from "./issue-tree-resume.js";
 import {
   adapterExecutionControls,
@@ -2913,10 +2914,11 @@ export function heartbeatService(
           return { dispatched: false };
         const repairBlock = await recovery.legacyRepairDispatchBlock(run.id);
         if (repairBlock) {
-          const cancelled = await setRunStatusIfRunning(run.id, "cancelled", {
-            finishedAt: new Date(), errorCode: "legacy_disposition_repair_suppressed",
-            error: `Disposition repair suppressed: ${repairBlock}`,
-          });
+          // Without the recorded decision this stop reads as unexplained, and
+          // terminalization holds the task and parks it as blocked.
+          const cancelled = await setRunStatusIfRunning(run.id, "cancelled", suppressedDispositionRepairStop(repairBlock, {
+            providerWorkStarted: legacyAdapterEntered || nativeDispatchStarted || nativeOwnershipHeld,
+          }));
           if (cancelled.updated) {
             await setWakeupStatus(run.wakeupRequestId, "skipped", { finishedAt: new Date(), error: repairBlock });
             await releaseIssueExecutionAndPromote(cancelled.run!, { suppressImmediateRecovery: true });

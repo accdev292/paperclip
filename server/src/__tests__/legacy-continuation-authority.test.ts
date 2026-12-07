@@ -8,6 +8,7 @@ import { startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.j
 import { createPostgresRunDispatchAdapter } from "../modules/run-dispatch/adapters/postgres.js";
 import { legacyExecutionNeedsReconciliationWithEvidence, terminalizeLegacyExecution } from "../services/legacy-execution-recovery.js";
 import { getExecutionBlocker } from "../services/execution-blocker.js";
+import { cancellationResultJson, suppressedDispositionRepairStop } from "../services/run-cancellation.js";
 
 describe("legacy continuation persisted authority", () => {
   let temporary: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
@@ -295,6 +296,40 @@ describe("legacy continuation persisted authority", () => {
     await db.insert(issueThreadInteractions).values({ companyId: f.companyId, issueId: f.issueId, kind: "request_confirmation", status: "pending", requestedResolverPolicy: "anyone", effectiveResolverPolicy: "anyone", payload: { version: 1, prompt: "Approve?" } });
     expect(await f.createRecovery().legacyRepairDispatchBlock(repair.id)).toBe("durable_wait");
     expect((await f.actions())[0].attemptCount).toBe(1);
+  });
+  it("does not hold a task for a repair the dispatcher suppressed before its adapter", async () => {
+    const stopRepair = async (recordDecision: boolean) => {
+      const f = await fixture();
+      await f.createRecovery().reconcileLegacyContinuation(f.runId);
+      const repair = (await f.runs()).find(r => r.id !== f.runId)!;
+      // The real run scheduled a monitor while this repair waited for its turn.
+      await db.update(issues).set({ monitorNextCheckAt: new Date(Date.now() + 3_600_000) }).where(eq(issues.id, f.issueId));
+      const reason = await f.createRecovery().legacyRepairDispatchBlock(repair.id);
+      expect(reason).toBe("durable_wait");
+      const [running] = await db.update(heartbeatRuns).set({ status: "running", startedAt: new Date() }).where(eq(heartbeatRuns.id, repair.id)).returning();
+      const stop = suppressedDispositionRepairStop(reason!, { providerWorkStarted: false });
+      // The write the run lifecycle makes for a terminal legacy run.
+      const stopped = await terminalizeLegacyExecution({ db, run: running, status: "cancelled", fromStatuses: ["running"], reconcileIfNeeded: true,
+        patch: { finishedAt: stop.finishedAt, errorCode: stop.errorCode, error: stop.error,
+          resultJson: cancellationResultJson(running, "cancelled", recordDecision ? stop.resultJson : undefined, stop.errorCode, stop.error) } });
+      const holds = (await f.actions()).filter(action => action.cause === "legacy_execution_requires_reconciliation");
+      const [task] = await db.select().from(issues).where(eq(issues.id, f.issueId));
+      return { f, stopped: stopped!, holds, task };
+    };
+    const recorded = await stopRepair(true);
+    expect(recorded.stopped).toMatchObject({ status: "cancelled", errorCode: "legacy_disposition_repair_suppressed",
+      resultJson: { cancellation: { source: "control_plane", expected: true }, executionRecovery: { kind: "bootstrap", providerWorkStarted: false } } });
+    expect(await legacyExecutionNeedsReconciliationWithEvidence(db, recorded.stopped)).toBe(false);
+    expect(recorded.holds).toHaveLength(0);
+    expect(await getExecutionBlocker(db, recorded.f.companyId, recorded.f.issueId)).toBeNull();
+    expect(recorded.task.status).toBe("in_progress");
+    expect(recorded.task.monitorNextCheckAt).not.toBeNull();
+    // Without its recorded decision the same stop is an unexplained one, and holds the task.
+    const unexplained = await stopRepair(false);
+    expect(unexplained.stopped.resultJson).toMatchObject({ cancellation: { source: "unknown", expected: false } });
+    expect(unexplained.holds).toHaveLength(1);
+    // Once the adapter was entered, the decision is still recorded but proves nothing about provider actions.
+    expect(suppressedDispositionRepairStop("durable_wait", { providerWorkStarted: true }).resultJson).not.toHaveProperty("executionRecovery");
   });
   it("preserves repair authority and its budget through a typed infrastructure retry", async () => {
     const f = await fixture();

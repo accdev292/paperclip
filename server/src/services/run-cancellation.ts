@@ -39,6 +39,24 @@ export function requestedRunCancellation(result: Run["resultJson"], reason: stri
   }, reason: reason.slice(0, 512), recordedAt: new Date().toISOString() };
 }
 
+/** The dispatcher refused its own disposition repair at the pre-dispatch gate.
+ * That is a recorded server decision, never an unexplained stop. While the
+ * adapter has not been entered, the bootstrap receipt also states that no
+ * provider actions are left to reconcile, so the stop holds nothing. */
+export function suppressedDispositionRepairStop(reason: string, input: { providerWorkStarted: boolean; now?: Date }) {
+  const now = input.now ?? new Date();
+  const error = `Disposition repair suppressed: ${reason}`;
+  const cancellation: RunCancellation = { source: "control_plane", expected: true, initiator: { type: "system" },
+    reason: error, recordedAt: now.toISOString() };
+  return {
+    finishedAt: now, errorCode: "legacy_disposition_repair_suppressed", error,
+    resultJson: {
+      cancellation,
+      ...(input.providerWorkStarted ? {} : { executionRecovery: { kind: "bootstrap", providerWorkStarted: false } }),
+    },
+  };
+}
+
 const LEGACY_CONTROLLER_LEASE_LOSS_CAUSES = ["renewal_rejected", "renewal_deadline", "renewal_error"] as const;
 export type LegacyControllerLeaseLossCause = typeof LEGACY_CONTROLLER_LEASE_LOSS_CAUSES[number];
 const controllerLeaseLossReason = (cause: LegacyControllerLeaseLossCause) => `Legacy controller lease lost (${cause})`;
