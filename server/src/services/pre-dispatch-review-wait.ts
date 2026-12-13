@@ -3,7 +3,7 @@ import { environmentLeases, heartbeatRunEvents, heartbeatRuns, nativeRunFinaliza
 import { hasRemoteTerminationReceipt } from "./remote-execution-termination.js";
 import { hasRequiredWorkspaceRecovery } from "./workspace-restore-recovery-state.js";
 import { executionStartedEventPredicate, noRetainedExecutionPredicate } from "./pre-dispatch-execution-evidence.js";
-import type { QueuedRunStalenessErrorCode } from "../modules/run-dispatch/index.js";
+import type { QueuedRunStalenessErrorCode, ScheduledRetryGateErrorCode } from "../modules/run-dispatch/index.js";
 
 type Run = typeof heartbeatRuns.$inferSelect;
 type DispatchFields = "startedAt" | "runtimeModeResolvedAt" | "processPid" | "processGroupId" |
@@ -24,8 +24,13 @@ const staleDispatchReconciliationExemptions = {
   // This code requires its own executionWait receipt in pre-dispatch-execution-wait.ts.
   execution_reconciliation_required: false,
 } satisfies Record<QueuedRunStalenessErrorCode, boolean>;
-const staleDispatchErrorCodes = Object.entries(staleDispatchReconciliationExemptions)
-  .filter(([, exempt]) => exempt).map(([errorCode]) => errorCode);
+/** The scheduled-retry gate refuses a disposition repair whose task moved on
+ * before promotion. Its source run succeeded and the repair row never ran, so
+ * the refusal is no interrupted provider attempt either. Without this the next
+ * wake of the task was skipped until a board operator handed the task back. */
+const supersededRetryErrorCodes = ["issue_disposition_repair_superseded"] satisfies ScheduledRetryGateErrorCode[];
+const staleDispatchErrorCodes: string[] = [...Object.entries(staleDispatchReconciliationExemptions)
+  .filter(([, exempt]) => exempt).map(([errorCode]) => errorCode), ...supersededRetryErrorCodes];
 
 /** A dispatch cancellation is not an interrupted provider attempt. Historical
  * rows need no new receipt, but every retained execution reference must agree. */
